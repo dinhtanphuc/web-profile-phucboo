@@ -56,6 +56,7 @@
       </div>
       <div class="desk-actions">
         <span class="model-chip" id="modelChip" data-i18n-title="modelTitle"></span>
+        <button class="btn btn-ghost btn-sm" id="rulesBtn" hidden></button>
         <button class="btn btn-ghost btn-sm" id="editAgent" data-i18n="editAgent"></button>
         <button class="btn btn-ghost btn-sm" id="clearChat" data-i18n="newChat" data-i18n-title="newChatTitle"></button>
       </div>
@@ -72,6 +73,7 @@
           <span aria-hidden="true">📎</span><span class="sr-only" data-i18n="attachSr"></span>
         </label>
         <textarea id="input" rows="1" data-i18n-ph="inputPh"></textarea>
+        <button type="button" class="icon-btn mic-btn" id="micBtn" data-i18n-title="micTitle" data-i18n-aria="micTitle">🎤</button>
         <button type="submit" class="send-btn" id="sendBtn"></button>
       </div>
       <p class="hint" data-i18n="hint"></p>
@@ -108,7 +110,7 @@
     <label class="field">
       <span data-i18n="dlApiLabel"></span>
       <input type="url" id="dlApi" placeholder="https://….workers.dev" spellcheck="false">
-      <small data-i18n="sDlHelp"></small>
+      <small data-i18n-html="sDlHelp"></small>
     </label>
 
     <fieldset class="conn-box">
@@ -159,10 +161,16 @@
       <label class="field"><span data-i18n="aColor"></span><input id="fColor" type="color"></label>
     </div>
     <label class="field"><span data-i18n="aDesc"></span><input id="fDesc" maxlength="160"></label>
-    <label class="field">
-      <span data-i18n="aModel"></span>
-      <input id="fModel" list="modelList" spellcheck="false">
-    </label>
+    <div class="grid-2">
+      <label class="field">
+        <span data-i18n="aProvider"></span>
+        <select id="fProvider"><option value="" data-i18n="providerClaude"></option><option value="free" data-i18n="providerFree"></option></select>
+      </label>
+      <label class="field">
+        <span data-i18n="aModel"></span>
+        <input id="fModel" list="modelList" spellcheck="false">
+      </label>
+    </div>
     <label class="field">
       <span data-i18n="aSystem"></span>
       <textarea id="fSystem" rows="10" data-i18n-ph="aSystemPh"></textarea>
@@ -181,6 +189,20 @@
       <span class="spacer"></span>
       <button type="button" class="btn btn-ghost" id="cancelAgent" data-i18n="cancel"></button>
       <button type="submit" class="btn btn-primary" data-i18n="aSave"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rulesDlg" class="dlg dlg-wide">
+  <form method="dialog" id="rulesForm">
+    <h2 data-i18n="rulesTitle"></h2>
+    <p class="conn-help" data-i18n="rulesHelp"></p>
+    <label class="field">
+      <textarea id="rulesText" rows="14" spellcheck="false" data-i18n-ph="rulesPh"></textarea>
+    </label>
+    <div class="dlg-actions">
+      <button type="button" class="btn btn-ghost" id="rulesCancel" data-i18n="cancel"></button>
+      <button type="submit" class="btn btn-primary" data-i18n="rulesSave"></button>
     </div>
   </form>
 </dialog>
