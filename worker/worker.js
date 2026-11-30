@@ -5,12 +5,26 @@
  *   GET /download?src=<link media>&name=<tên file> -> tải file về (đặt sẵn tên file)
  *   POST /mcp/higgsfield  -> MCP server tạo ảnh / video bằng Higgsfield API
  *   ANY  /mcp/atlassian   -> cầu nối tới Jira/Confluence MCP (đổi token sang Basic auth)
+ *   GET  /news            -> tin mới nhất từ RSS (miễn phí), đã chấm mức quan trọng 1–5
+ *   POST /ai/chat         -> chat miễn phí bằng Cloudflare Workers AI (cần binding Workers AI tên AI)
+ *   GET  /telegram/setup?key=ALERT_KEY  -> xem chat_id Telegram
+ *   GET  /telegram/test?key=ALERT_KEY   -> gửi tin thử
+ *   CRON mỗi phút         -> quét tin, có tin quan trọng mới thì bắn Telegram
  *
  * Biến môi trường (tuỳ chọn, đặt trong Settings > Variables của Worker):
+ *   COBALT_API_URL  = địa chỉ instance cobalt của bạn (cho YouTube), ví dụ https://cobalt.ten-ban.com
+ *   COBALT_API_KEY  = (tuỳ chọn) API key nếu instance cobalt bật xác thực (Secret)
  *   ALLOWED_ORIGINS = https://dinhtanphuc.github.io
  *     -> chỉ website của bạn được gọi /resolve. Bỏ trống = cho phép mọi nơi.
  *   HF_KEY        = <Higgsfield API key ID>:<Higgsfield API key secret>   (Secret)
  *   HF_MCP_TOKEN  = chuỗi bí mật tự đặt, website dùng để gọi /mcp/higgsfield (Secret)
+ *   TELEGRAM_BOT_TOKEN = token bot lấy từ @BotFather (Secret)
+ *   TELEGRAM_CHAT_ID   = chat_id của bạn (xem /telegram/setup)
+ *   ALERT_KEY          = mật khẩu tự đặt cho các trang /telegram/* (Secret)
+ *   ALERT_MIN_SCORE    = mức quan trọng tối thiểu để báo (mặc định 5)
+ *   ANTHROPIC_API_KEY  = (tuỳ chọn) để Claude Haiku lọc lại và tóm tắt tiếng Việt trước khi báo (Secret)
+ *   Binding KV tên NEWS_KV (bắt buộc cho Telegram, để không báo trùng)
+ *   Binding Workers AI tên AI (cho agent miễn phí). FREE_MODEL để đổi model (mặc định Gemma 4 26B)
  */
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -23,13 +37,17 @@ const ALLOWED_MEDIA = [
 ];
 
 export default {
-  async fetch(request, env) {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runAlerts(env));
+  },
+
+  async fetch(request, env, ctx) {
     const origin = request.headers.get('Origin') || '';
     const allowed = String(env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean);
     const anyOrigin = allowed.includes('*');
     const cors = {
       'Access-Control-Allow-Origin': anyOrigin ? '*' : (allowed.includes(origin) ? origin : allowed[0]),
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
       'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
       'Vary': 'Origin'
@@ -44,15 +62,43 @@ export default {
     // Các route MCP được Claude API gọi từ máy chủ Anthropic (không qua trình duyệt)
     if (url.pathname === '/mcp/higgsfield') return higgsfieldMcp(request, env);
     if (url.pathname === '/mcp/atlassian') return atlassianProxy(request);
+    if (url.pathname === '/ai/chat') return freeChat(request, env, cors, origin, allowed, anyOrigin);
 
     if (request.method !== 'GET') return json({ ok: false, code: 'METHOD' }, 405);
     try {
+      if (url.pathname === '/news') {
+        const cache = caches.default;
+        const key = new Request('https://cache.local/news-v1');
+        const hit = await cache.match(key);
+        let data;
+        if (hit) data = await hit.json();
+        else {
+          data = await collectNews(FEEDS);
+          ctx.waitUntil(cache.put(key, new Response(JSON.stringify(data), { headers: { 'Cache-Control': 'max-age=50', 'Content-Type': 'application/json' } })));
+        }
+        return json({ ok: true, ...data });
+      }
+      if (url.pathname === '/telegram/setup' || url.pathname === '/telegram/test') {
+        if (!env.ALERT_KEY || url.searchParams.get('key') !== env.ALERT_KEY) return json({ ok: false, code: 'FORBIDDEN' }, 403);
+        if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false, error: 'Chưa đặt TELEGRAM_BOT_TOKEN' }, 400);
+        if (url.pathname === '/telegram/setup') {
+          const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getUpdates`);
+          const j = await r.json();
+          const chats = [...new Map((j.result || []).map(u => (u.message || u.channel_post || {}).chat).filter(Boolean)
+            .map(c => [c.id, { chat_id: c.id, name: c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username }])).values()];
+          return json({ ok: true, hint: 'Copy chat_id vào biến TELEGRAM_CHAT_ID. Không thấy gì? Nhắn /start cho bot rồi tải lại trang này.', chats });
+        }
+        const sent = await tgSend(env, '✅ Phucboo Agents: Telegram đã kết nối. Tin quan trọng sẽ được báo ở đây.');
+        return json({ ok: sent, note: sent ? 'Đã gửi' : 'Kiểm tra TELEGRAM_CHAT_ID' });
+      }
       if (url.pathname === '/resolve') {
         if (!anyOrigin && origin && !allowed.includes(origin)) return json({ ok: false, code: 'FORBIDDEN' }, 403);
         const target = (url.searchParams.get('url') || '').trim();
         const platform = detect(target);
         if (!platform) return json({ ok: false, code: 'UNSUPPORTED' }, 400);
-        const data = platform === 'tiktok' ? await tiktok(target) : await facebook(target);
+        const data = platform === 'tiktok' ? await tiktok(target)
+          : platform === 'youtube' ? await youtube(target, env, url.searchParams.get('q'))
+          : await facebook(target);
         return json({ ok: true, ...data });
       }
 
@@ -92,6 +138,7 @@ function detect(u) {
   try { h = new URL(u).hostname.toLowerCase(); } catch { return null; }
   if (/(^|\.)(tiktok\.com|douyin\.com)$/.test(h)) return 'tiktok';
   if (/(^|\.)(facebook\.com|fb\.watch|fb\.com)$/.test(h)) return 'facebook';
+  if (/(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(h)) return 'youtube';
   return null;
 }
 
@@ -406,4 +453,244 @@ async function runHfTool(name, a, env) {
     return submitAndWait(a.model_id, a.params || {}, env, 50000);
   }
   throw new Error('Unknown tool: ' + name);
+}
+
+/* =====================================================================
+ * TIN TỨC MIỄN PHÍ TỪ RSS + CHẤM MỨC QUAN TRỌNG
+ * ===================================================================== */
+const GN = q => `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
+// cat: crypto | macro | geo | fed ; fast: nguồn quét mỗi phút để báo Telegram
+const FEEDS = [
+  { name: 'Federal Reserve', url: 'https://www.federalreserve.gov/feeds/press_monetary.xml', cat: 'fed', boost: 1, fast: true },
+  { name: 'Federal Reserve', url: 'https://www.federalreserve.gov/feeds/press_all.xml', cat: 'fed' },
+  { name: 'Fed speeches', url: 'https://www.federalreserve.gov/feeds/speeches.xml', cat: 'fed' },
+  { name: 'Google News', url: GN('"Federal Reserve" OR FOMC OR Powell OR "interest rate" when:1d'), cat: 'macro', fast: true },
+  { name: 'Google News', url: GN('CPI OR inflation OR "jobs report" OR payrolls OR tariffs when:1d'), cat: 'macro', fast: true },
+  { name: 'Google News', url: GN('bitcoin OR ethereum OR crypto when:1d'), cat: 'crypto', fast: true },
+  { name: 'Google News', url: GN('war OR missile OR invasion OR sanctions OR ceasefire when:1d'), cat: 'geo', fast: true },
+  { name: 'CoinDesk', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/', cat: 'crypto' },
+  { name: 'Cointelegraph', url: 'https://cointelegraph.com/rss', cat: 'crypto' },
+  { name: 'Decrypt', url: 'https://decrypt.co/feed', cat: 'crypto' },
+  { name: 'CNBC Economy', url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258', cat: 'macro' },
+  { name: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml', cat: 'geo' },
+  { name: 'Al Jazeera', url: 'https://www.aljazeera.com/xml/rss/all.xml', cat: 'geo' }
+];
+
+const RULES = [
+  [5, /\b(rate hike|hikes? (interest )?rates?|raises? (interest )?rates?|rate cut|cuts? (interest )?rates?|lowers? (interest )?rates?|emergency (rate|meeting|cut)|fomc statement|holds? rates? (steady|unchanged)|keeps? rates? unchanged)\b/i],
+  [5, /\b(declares? war|invasion|invades|nuclear (strike|attack|test)|missile strikes? on|launch(es|ed)? (missiles|strikes)|martial law|coup)\b/i],
+  [5, /\b(hack(ed)?|exploit(ed)?|drained|insolven\w*|bankrupt\w*|halts? withdrawals|depeg\w*|collapses?)\b/i],
+  [5, /\b(etf (approval|approved|rejects?|rejected)|sec (approves|sues|charges)|bans? (bitcoin|crypto))\b/i],
+  [4, /\b(cpi|inflation|pce|nonfarm|payrolls|jobs report|gdp|unemployment rate)\b/i],
+  [4, /\b(powell|fomc|fed chair|fed governor|ecb|lagarde|bank of japan|boj|treasury yields?)\b/i],
+  [4, /\b(tariffs?|sanctions?|ceasefire|airstrikes?|strait of hormuz|opec\+?|trade war)\b/i],
+  [4, /\b(liquidat\w+|plunges?|crash(es|ed)?|soars?|surges?|all-time high|record high|tumbles?)\b/i],
+  [3, /\b(bitcoin|btc|ether(eum)?|eth|crypto\w*|stablecoins?|blackrock|etf)\b/i]
+];
+const ASSETS = [['BTC', /\b(bitcoin|btc)\b/i], ['ETH', /\b(ether(eum)?|eth)\b/i], ['SOL', /\bsol(ana)?\b/i], ['XRP', /\b(xrp|ripple)\b/i], ['USD', /\b(dollar|dxy|fed|fomc|treasury)\b/i], ['OIL', /\b(oil|brent|opec)\b/i], ['GOLD', /\bgold\b/i]];
+
+function scoreItem(it, feed) {
+  const text = it.title + ' ' + it.summary.slice(0, 200);
+  let sc = 1;
+  for (const [v, re] of RULES) if (v > sc && re.test(text)) sc = v;
+  if (feed.boost && sc >= 3) sc += feed.boost;
+  return Math.min(5, sc);
+}
+
+function decodeXml(s) {
+  return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ').trim();
+}
+function hashId(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+
+function parseFeed(xml, feed, max) {
+  const out = [];
+  const re = /<(item|entry)[\s>][\s\S]*?<\/\1>/gi;
+  let m;
+  while ((m = re.exec(xml)) && out.length < max) {
+    const b = m[0];
+    const get = tag => { const r = b.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i')); return r ? decodeXml(r[1]) : ''; };
+    let link = get('link');
+    if (!link) { const r = b.match(/<link[^>]*href="([^"]+)"/i); link = r ? r[1] : ''; }
+    let title = get('title');
+    const source = get('source') || feed.name;
+    if (source !== feed.name && title.endsWith(' - ' + source)) title = title.slice(0, -(source.length + 3));
+    const dateStr = get('pubDate') || get('updated') || get('published') || get('dc:date');
+    const t = Date.parse(dateStr);
+    const summary = get('description') || get('summary') || '';
+    if (!title) continue;
+    const it = { title, link, source, cat: feed.cat, time: isNaN(t) ? null : new Date(t).toISOString(), summary: summary.slice(0, 280) };
+    it.key = title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 80);   // gộp tin trùng giữa các nguồn
+    it.id = hashId(it.key + '|' + (link || dateStr));                        // nhận diện tin mới (FOMC luôn cùng tiêu đề)
+    it.score = scoreItem(it, feed);
+    it.assets = ASSETS.filter(([, r]) => r.test(title)).map(([a]) => a);
+    out.push(it);
+  }
+  return out;
+}
+
+async function collectNews(feeds, opts = {}) {
+  const max = opts.maxPerFeed || 25;
+  const status = [];
+  const results = await Promise.all(feeds.map(async f => {
+    try {
+      const r = await fetch(f.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PhucbooNews/1.0)', 'Accept': 'application/rss+xml, application/xml, text/xml' } });
+      if (!r.ok) { status.push({ feed: f.name, cat: f.cat, ok: false, status: r.status }); return []; }
+      const xml = (await r.text()).slice(0, opts.maxBytes || 250000);
+      const items = parseFeed(xml, f, max);
+      status.push({ feed: f.name, cat: f.cat, ok: true, n: items.length });
+      return items;
+    } catch (e) {
+      status.push({ feed: f.name, cat: f.cat, ok: false, error: String(e.message || e) });
+      return [];
+    }
+  }));
+  const byKey = new Map();
+  const ts = it => Date.parse(it.time || 0) || 0;
+  for (const it of results.flat()) {
+    const prev = byKey.get(it.key);
+    if (!prev || ts(it) > ts(prev) || (ts(it) === ts(prev) && it.score > prev.score)) byKey.set(it.key, it);
+  }
+  const items = [...byKey.values()]
+    .filter(it => !it.time || Date.now() - Date.parse(it.time) < 3 * 864e5)
+    .sort((a, b) => (Date.parse(b.time || 0) || 0) - (Date.parse(a.time || 0) || 0))
+    .slice(0, opts.limit || 150);
+  return { fetchedAt: new Date().toISOString(), items, feeds: status };
+}
+
+/* =====================================================================
+ * CẢNH BÁO TELEGRAM (Cron Trigger mỗi phút)
+ * ===================================================================== */
+async function tgSend(env, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return false;
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, parse_mode: 'HTML' })
+  });
+  return r.ok;
+}
+const escHtml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+async function aiCheck(env, it) {
+  // Đọc thêm nội dung trang (ví dụ thông cáo FOMC) để biết Fed tăng / giảm / giữ lãi suất
+  let body = '';
+  try {
+    const r = await fetch(it.link, { headers: { 'User-Agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(6000) });
+    if (r.ok) body = decodeXml((await r.text()).slice(0, 120000)).slice(0, 4000);
+  } catch { /* bỏ qua */ }
+  const prompt = `Tin vừa xuất hiện:\nTiêu đề: ${it.title}\nNguồn: ${it.source}\nTóm tắt RSS: ${it.summary}\nNội dung trang (có thể trống): ${body}\n\nĐây có phải tin có thể làm thị trường crypto / tài chính biến động mạnh NGAY không (quyết định lãi suất, số liệu vĩ mô lệch dự báo, xung đột quân sự lớn, hack / phá sản sàn, quyết định pháp lý lớn)? Tin bình luận, dự đoán, tin cũ thì không. Trả về CHỈ JSON: {"important": true|false, "title_vi": "tiêu đề tiếng Việt ngắn", "summary_vi": "1–2 câu tiếng Việt, nêu con số / quyết định cụ thể nếu có", "impact": "bullish|bearish|neutral", "assets": ["BTC"]}`;
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: env.ALERT_MODEL || 'claude-haiku-5-5', max_tokens: 400, messages: [{ role: 'user', content: prompt }] })
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const text = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+    const a = text.indexOf('{'), z = text.lastIndexOf('}');
+    return a >= 0 ? JSON.parse(text.slice(a, z + 1)) : null;
+  } catch { return null; }
+}
+
+async function runAlerts(env) {
+  if (!env.NEWS_KV || !env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
+  const min = parseInt(env.ALERT_MIN_SCORE || '5', 10);
+  const { items } = await collectNews(FEEDS.filter(f => f.fast), { maxPerFeed: 15, maxBytes: 80000, limit: 80 });
+  const stored = await env.NEWS_KV.get('seen', 'json');
+  const firstRun = !stored;
+  const seen = new Set(stored || []);
+  const fresh = items.filter(it => it.score >= min && !seen.has(it.id) &&
+    (!it.time || Date.now() - Date.parse(it.time) < 45 * 60000));
+  if (!fresh.length && !firstRun) return;           // không có gì mới: không ghi KV
+  items.filter(it => it.score >= min).forEach(it => seen.add(it.id));
+  if (!firstRun) {                                   // lần chạy đầu chỉ ghi nhớ, không báo tin cũ
+    for (const it of fresh.slice(0, 4)) {
+      let ai = null;
+      if (env.ANTHROPIC_API_KEY) {
+        ai = await aiCheck(env, it);
+        if (ai && ai.important === false) continue;
+      }
+      const icon = ai ? (ai.impact === 'bullish' ? '🟢' : ai.impact === 'bearish' ? '🔴' : '🟡') : '🔥';
+      const timeVN = it.time ? new Date(it.time).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '';
+      const assets = (ai && ai.assets && ai.assets.length ? ai.assets : it.assets).join(', ');
+      const msg = `${icon} <b>${escHtml(ai ? ai.title_vi : it.title)}</b>\n` +
+        (ai && ai.summary_vi ? `${escHtml(ai.summary_vi)}\n` : '') +
+        (ai ? `<i>${escHtml(it.title)}</i>\n` : '') +
+        `\n📰 ${escHtml(it.source)}${timeVN ? ' · ' + timeVN : ''}${assets ? ' · ' + escHtml(assets) : ''}\n${escHtml(it.link)}`;
+      await tgSend(env, msg);
+    }
+  }
+  await env.NEWS_KV.put('seen', JSON.stringify([...seen].slice(-400)));
+}
+
+/* =====================================================================
+ * CHAT MIỄN PHÍ: Cloudflare Workers AI (10.000 neurons / ngày miễn phí)
+ * ===================================================================== */
+async function freeChat(request, env, cors, origin, allowed, anyOrigin) {
+  const out = (d, st = 200) => new Response(JSON.stringify(d), { status: st, headers: { ...cors, 'Content-Type': 'application/json' } });
+  if (request.method !== 'POST') return out({ ok: false, code: 'METHOD' }, 405);
+  if (!anyOrigin && !allowed.includes(origin)) return out({ ok: false, code: 'FORBIDDEN' }, 403);
+  if (!env.AI) return out({ ok: false, code: 'NO_AI', error: 'Chưa gắn Workers AI binding tên AI' }, 500);
+  let body;
+  try { body = await request.json(); } catch { return out({ ok: false, code: 'BAD' }, 400); }
+  const msgs = (Array.isArray(body.messages) ? body.messages : []).slice(-20)
+    .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 8000) }))
+    .filter(m => m.content);
+  if (!msgs.length) return out({ ok: false, code: 'BAD' }, 400);
+  const system = String(body.system || '').slice(0, 10000);
+  const model = env.FREE_MODEL || '@cf/google/gemma-4-26b-a4b-it';
+  try {
+    const stream = await env.AI.run(model, {
+      messages: [...(system ? [{ role: 'system', content: system }] : []), ...msgs],
+      max_tokens: Math.min(parseInt(body.max_tokens, 10) || 1500, 3000),
+      stream: true
+    });
+    return new Response(stream, { headers: { ...cors, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
+  } catch (e) {
+    const msg = String(e.message || e);
+    return out({ ok: false, code: /3036|4006|daily|neuron|quota|limit/i.test(msg) ? 'QUOTA' : 'AI_FAIL', error: msg }, 502);
+  }
+}
+
+/* =====================================================================
+ * YOUTUBE qua cobalt (instance riêng của bạn) + oEmbed để lấy tiêu đề
+ * ===================================================================== */
+async function cobaltCall(env, body) {
+  const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
+  if (env.COBALT_API_KEY) headers['Authorization'] = 'Api-Key ' + env.COBALT_API_KEY;
+  const res = await fetch(env.COBALT_API_URL.replace(/\/+$/, '') + '/', { method: 'POST', headers, body: JSON.stringify(body) });
+  let j; try { j = await res.json(); } catch { throw fail('YT_FAIL', 'cobalt trả về không phải JSON (HTTP ' + res.status + ')'); }
+  if (j.status === 'error') throw fail('YT_FAIL', (j.error && j.error.code) || 'cobalt error');
+  if (j.status === 'tunnel' || j.status === 'redirect') return { url: j.url, filename: j.filename };
+  if (j.status === 'picker' && j.picker && j.picker[0]) return { url: j.picker[0].url, filename: '' };
+  throw fail('YT_FAIL', 'cobalt status: ' + j.status);
+}
+
+async function youtube(link, env, quality) {
+  if (!env.COBALT_API_URL) throw fail('YT_NO_BACKEND');
+  const q = ['360', '480', '720', '1080', '1440', '2160', 'max'].includes(quality) ? quality : '1080';
+  const [meta, video, audio] = await Promise.all([
+    fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(link)).then(r => r.ok ? r.json() : {}).catch(() => ({})),
+    cobaltCall(env, { url: link, videoQuality: q, downloadMode: 'auto', youtubeVideoCodec: 'h264', filenameStyle: 'basic' }).catch(e => e),
+    cobaltCall(env, { url: link, downloadMode: 'audio', audioFormat: 'mp3', audioBitrate: '128', filenameStyle: 'basic' }).catch(e => e)
+  ]);
+  const items = [];
+  if (!(video instanceof Error)) items.push({ kind: 'video_hd', label: q === 'max' ? 'max' : q + 'p', url: video.url, ext: 'mp4', direct: true, filename: video.filename });
+  if (!(audio instanceof Error)) items.push({ kind: 'audio', url: audio.url, ext: 'mp3', direct: true, filename: audio.filename });
+  if (!items.length) throw (video instanceof Error ? video : audio);
+  const id = (link.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/) || [])[1] || '';
+  return {
+    platform: 'youtube',
+    id,
+    title: meta.title || '',
+    author: meta.author_name || '',
+    cover: meta.thumbnail_url || (id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null),
+    duration: null,
+    items
+  };
 }

@@ -200,7 +200,7 @@
       const nl = part.indexOf('\n');
       const lang = (nl === -1 ? part : part.slice(0, nl)).trim();
       const code = nl === -1 ? '' : part.slice(nl + 1).replace(/\n$/, '');
-      const dlBtn = /^(srt|vtt|csv|json|md|txt|ass)$/i.test(lang) ? `<button type="button" data-dl-code="${esc(lang.toLowerCase())}">${esc(t('downloadFile'))} .${esc(lang.toLowerCase())}</button>` : '';
+      const dlBtn = /^(srt|vtt|csv|json|md|txt|ass|sql|ts|js|py|java|cs|feature|ya?ml|xml|sh|http)$/i.test(lang) ? `<button type="button" data-dl-code="${esc(lang.toLowerCase())}">${esc(t('downloadFile'))} .${esc(lang.toLowerCase())}</button>` : '';
       html += `<div class="code"><div class="code-bar"><span>${esc(lang || 'text')}</span><span class="code-actions">${dlBtn}<button type="button" data-copy-code>${esc(t('copy'))}</button></span></div><pre><code>${esc(code)}</code></pre></div>`;
     });
     return withMedia(html);
@@ -328,14 +328,19 @@
     el.desc.textContent = loc(a, 'description') || '';
     el.desc.title = loc(a, 'description') || '';
     const tool = isTool(a);
+    if (a.tool !== 'market') stopPrices();
+    if (a.tool !== 'studio') stopStudio();
     el.modelChip.hidden = tool;
     el.editBtn.hidden = tool;
     el.clearBtn.hidden = tool;
     el.form.hidden = tool;
-    el.modelChip.textContent = modelFor(a);
+    el.modelChip.textContent = a.provider === 'free' ? t('freeChip') : modelFor(a);
+    el.form.classList.toggle('speak', !!a.speak);
+    stopListening();
     document.title = loc(a, 'name') + ' · Phucboo Agents';
     renderList();
     renderConnChips();
+    updateRulesBtn();
     if (tool) renderTool(); else { renderThread(); updateSendBtn(); }
     if (!keepFocus && !tool && matchMedia('(min-width: 861px)').matches) el.input.focus();
   }
@@ -396,7 +401,8 @@
         <p>${esc(loc(current, 'description') || t('startHint'))}</p>
         ${starters.length ? `<div class="starters">${starters.map((s, i) => `<button type="button" class="starter" data-starter="${i}">${esc(s.trim())}</button>`).join('')}</div>` : ''}
         ${missingConnNote()}
-        ${settings.apiKey ? '' : `<div class="key-warning"><strong>${esc(t('noKeyTitle'))}</strong> ${esc(t('noKeyBody'))}<br><button type="button" class="btn btn-sm" data-open-settings>${esc(t('enterKey'))}</button></div>`}
+        ${current.provider === 'free' ? freeNote() : ''}
+        ${settings.apiKey || current.provider === 'free' ? '' : `<div class="key-warning"><strong>${esc(t('noKeyTitle'))}</strong> ${esc(t('noKeyBody'))}<br><button type="button" class="btn btn-sm" data-open-settings>${esc(t('enterKey'))}</button></div>`}
       </div>`;
       return;
     }
@@ -432,9 +438,11 @@
     const body = toolsHtml(m.tools) + (m.error ? `<p>${esc(m.text)}</p>` : (m.text ? md(m.text) : `<p class="thinking">${esc(t('thinking'))}</p>`));
     const actions = streaming ? '' : `<div class="msg-actions">
         ${m.error ? '' : `<button type="button" data-copy-msg="${i}">${esc(t('copy'))}</button>`}
+        ${!m.error && current.speak && 'speechSynthesis' in window ? `<button type="button" data-speak="${i}">🔊 ${esc(t('listen'))}</button>` : ''}
         ${isLast ? `<button type="button" data-retry>${esc(t('retry'))}</button>` : ''}
       </div>`;
-    return `<div class="msg assistant${m.error ? ' error' : ''}${streaming ? ' streaming' : ''}"><div class="body">${body}</div>${actions}</div>`;
+    const itms = current.itms && !streaming && !m.error && /^## TC-/m.test(m.text || '') ? itmsPanel(m.text, i) : '';
+    return `<div class="msg assistant${m.error ? ' error' : ''}${streaming ? ' streaming' : ''}"><div class="body">${body}</div>${itms}${actions}</div>`;
   }
 
   el.thread.addEventListener('click', e => {
@@ -453,6 +461,7 @@
     }
     if (tg.matches('[data-copy-msg]')) { copyText(getChat(current.id)[+tg.dataset.copyMsg].text); return; }
     if (tg.matches('[data-retry]')) { retry(); return; }
+    if (tg.matches('[data-speak]')) { speakEnglish(getChat(current.id)[+tg.dataset.speak].text); return; }
     if (tg.matches('[data-open-settings]')) { openSettings(null, tg.dataset.openSettings === 'conn'); return; }
     const st = tg.closest('[data-starter]');
     if (st) {
@@ -525,7 +534,8 @@
     if (current.id === id) renderThread();
     renderList(); updateSendBtn();
 
-    const system = ((agent.system || '') + t('langSuffix')).trim();
+    const teamRules = agent.teamRules ? getRules(agent.id).trim() : '';
+    const system = ((agent.system || '') + (teamRules ? '\n\n=== TEAM RULES (project-specific; they refine and override the defaults above) ===\n' + teamRules : '') + t('langSuffix')).trim();
     const servers = activeServers(agent);
     const headers = {
       'content-type': 'application/json',
@@ -545,7 +555,12 @@
       payload.mcp_servers = servers;
       payload.tools = servers.map(sv => ({ type: 'mcp_toolset', mcp_server_name: sv.name }));
     }
+    if (agent.webSearch) {
+      payload.tools = (payload.tools || []).concat({ type: 'web_search_20250305', name: 'web_search', max_uses: 6 });
+      payload.system = (payload.system || '') + `\n\nThời điểm hiện tại: ${new Date().toISOString()} (giờ Việt Nam ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}).`;
+    }
     try {
+      if (agent.provider === 'free') { await streamFree(system, apiMessages, reply, ctrl.signal, id); return; }
       const res = await fetch(API_URL, {
         method: 'POST',
         signal: ctrl.signal,
@@ -571,7 +586,12 @@
           let ev; try { ev = JSON.parse(data); } catch { continue; }
           if (ev.type === 'content_block_start' && ev.content_block) {
             const cb = ev.content_block;
-            if (cb.type === 'mcp_tool_use') {
+            if (cb.type === 'server_tool_use') {
+              (reply.tools || (reply.tools = [])).push({ id: cb.id, name: cb.name, server: 'web', done: false });
+            } else if (cb.type === 'web_search_tool_result') {
+              const tl = (reply.tools || []).find(x => x.id === cb.tool_use_id);
+              if (tl) { tl.done = true; tl.error = !!(cb.content && cb.content.type === 'web_search_tool_result_error'); }
+            } else if (cb.type === 'mcp_tool_use') {
               (reply.tools || (reply.tools = [])).push({ id: cb.id, name: cb.name, server: cb.server_name, done: false });
             } else if (cb.type === 'mcp_tool_result') {
               const tl = (reply.tools || []).find(x => x.id === cb.tool_use_id);
@@ -585,6 +605,7 @@
             if (current.id === id) scheduleLive();
           } else if (ev.type === 'message_delta' && ev.delta) {
             stop = ev.delta.stop_reason || stop;
+            if (stop === 'pause_turn') reply.text += '\n\n' + t('pauseTurn');
           } else if (ev.type === 'error') {
             const et = ev.error && ev.error.type;
             throw Object.assign(new Error(friendlyError(et === 'overloaded_error' ? 529 : 0, ev.error && ev.error.message)), { friendly: true });
@@ -610,11 +631,260 @@
     }
   }
 
+  /* ================= Kiểm tra định dạng iTMS (mô phỏng luật của generate-test-cases) ================= */
+  const ITMS_ENUM = {
+    Priority: ['High', 'Medium', 'Low'],
+    Type: ['Functional', 'Regression', 'Smoke', 'Integration', 'UI/UX', 'Negative'],
+    Execution: ['Unit Test', 'Integration Test', 'Manual', 'Automation'],
+    Technique: ['EP', 'BVA', 'DT', 'EG']
+  };
+  const ITMS_REQUIRED = ['Suite', 'AC', 'Title', 'Preconditions', 'Steps', 'Test Data', 'Expected', 'Priority', 'Technique'];
+
+  function extractTestcasesMd(text) {
+    const blocks = [...String(text || '').matchAll(/```(?:markdown|md)?\n([\s\S]*?)```/g)].map(m => m[1]).filter(b => /^## TC-/m.test(b));
+    if (blocks.length) return blocks.sort((a, b) => b.length - a.length)[0].trim() + '\n';
+    const s = String(text || '');
+    const start = s.search(/^# Test Cases/m);
+    return (start >= 0 ? s.slice(start) : s).trim() + '\n';
+  }
+
+  function countNumbered(v) {
+    const nums = [...String(v).matchAll(/(?:^|\s)(\d{1,2})[.)]\s/g)].map(m => +m[1]);
+    let n = 0;
+    for (const x of nums) if (x === n + 1) n = x;
+    return n;
+  }
+
+  function validateItms(md) {
+    const errors = [], warnings = [];
+    const tcs = [];
+    const parts = md.split(/^(?=## )/m);
+    const ids = new Set();
+    for (const part of parts) {
+      const head = part.match(/^## (TC-[A-Za-z0-9]+-\d+)\s*$/m);
+      if (!head || part.indexOf('## TC-') !== 0) continue;
+      const id = head[1];
+      if (ids.has(id)) errors.push(t('itE_dup', { id }));
+      ids.add(id);
+      const body = part.slice(part.indexOf('\n') + 1).replace(/\s+$/, '');
+      if (/\n\s*\n\s*- \*\*/.test(body)) errors.push(t('itE_blank', { id }));
+      const f = {};
+      body.split('\n').forEach(line => {
+        const m = line.match(/^- \*\*([^*]+)\*\*:\s*(.*)$/);
+        if (m) f[m[1].trim()] = m[2].trim();
+      });
+      tcs.push({ id, ...f });
+      ITMS_REQUIRED.forEach(k => { if (!f[k]) errors.push(t('itE_missing', { id, field: k })); });
+      if (!f.Type || !f.Execution) warnings.push(t('itW_typeExec', { id }));
+      const title = f.Title || '';
+      if (title) {
+        if (/^(should|test|ensure|validate|confirm)\b/i.test(title)) errors.push(t('itE_lead', { id, title }));
+        else if (!/^(Verify|Check)\s+\S.*?\s(when|if|by)\s+\S/.test(title)) errors.push(t('itE_title', { id, title }));
+        else if (/\sby default\s*$/i.test(title)) warnings.push(t('itW_default', { id }));
+      }
+      if (f.AC && !/^AC-\d+$/.test(f.AC)) errors.push(t('itE_ac', { id, ac: f.AC }));
+      Object.entries(ITMS_ENUM).forEach(([k, list]) => {
+        if (f[k] && !list.includes(f[k])) errors.push(t('itE_enum', { id, field: k, value: f[k], allowed: list.join(' / ') }));
+      });
+      if (f.Steps && f.Expected) {
+        const s = countNumbered(f.Steps), e = countNumbered(f.Expected);
+        if ((s > 1 || e > 1) && s !== e) errors.push(t('itE_mismatch', { id, s: s || 1, e: e || 1 }));
+      }
+      if (f['ITMS ID']) warnings.push(t('itW_itmsId', { id }));
+      if (/<TBD:[^>]+>/.test(f['Test Data'] || '') && !/## Open Questions[\s\S]*TBD/i.test(md)) warnings.push(t('itW_tbd', { id }));
+    }
+    // Ma trận truy vết
+    const matrix = new Map();
+    const mt = md.match(/## Traceability Matrix([\s\S]*?)(?=\n## )/);
+    if (mt) mt[1].split('\n').forEach(l => { const m = l.match(/^\|\s*(AC-\d+)\s*\|/); if (m) matrix.set(m[1], true); });
+    else if (tcs.length) warnings.push(t('itW_noMatrix'));
+    const acUsed = new Set(tcs.map(x => x.AC).filter(Boolean));
+    [...matrix.keys()].forEach(ac => { if (!acUsed.has(ac)) warnings.push(t('itW_acNoTc', { ac })); });
+    if (mt) [...acUsed].forEach(ac => { if (!matrix.has(ac)) warnings.push(t('itW_acNotInMatrix', { ac })); });
+    if (!/^## Open Questions/m.test(md)) warnings.push(t('itW_section', { name: 'Open Questions' }));
+    if (!/^## Affected Other Features/m.test(md)) warnings.push(t('itW_section', { name: 'Affected Other Features (Confirmed)' }));
+    const mix = {};
+    tcs.forEach(x => { if (x.Execution) mix[x.Execution] = (mix[x.Execution] || 0) + 1; });
+    return { tcs, errors, warnings, mix };
+  }
+
+  function itmsPanel(text, i) {
+    const md = extractTestcasesMd(text);
+    const r = validateItms(md);
+    if (!r.tcs.length) return '';
+    const ok = !r.errors.length;
+    const mix = Object.entries(r.mix).map(([k, v]) => `${k} ${v}`).join(' · ');
+    const list = (arr, cls) => arr.length ? `<ul class="${cls}">${arr.slice(0, 40).map(x => `<li>${esc(x)}</li>`).join('')}${arr.length > 40 ? `<li>… +${arr.length - 40}</li>` : ''}</ul>` : '';
+    return `<div class="itms ${ok ? 'pass' : 'fail'}">
+      <div class="itms-head"><strong>${ok ? '✅' : '⛔'} ${esc(t('itTitle'))}: ${esc(ok ? t('itPass', { n: r.tcs.length }) : t('itFail', { n: r.tcs.length, e: r.errors.length }))}</strong>${r.warnings.length ? ` <span>${esc(t('itWarnCount', { n: r.warnings.length }))}</span>` : ''}</div>
+      ${mix ? `<div class="itms-mix">${esc(t('itMix'))}: ${esc(mix)}</div>` : ''}
+      ${list(r.errors, 'itms-err')}${list(r.warnings, 'itms-warn')}
+      <div class="itms-act">
+        <button type="button" class="btn btn-sm" data-it-md="${i}">⬇ testcases.md</button>
+        <button type="button" class="btn btn-sm" data-it-csv="${i}">⬇ CSV</button>
+        <button type="button" class="btn btn-sm" data-it-cmd="${i}">📋 ${esc(t('itCmd'))}</button>
+        ${ok ? '' : `<button type="button" class="btn btn-sm primary-soft" data-it-fix="${i}">🛠 ${esc(t('itFix'))}</button>`}
+      </div>
+      <p class="itms-note">${esc(t('itNote'))}</p>
+    </div>`;
+  }
+
+  function downloadText(name, text, mime) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function itmsCsv(md) {
+    const { tcs } = validateItms(md);
+    const cols = ['ID', 'Suite', 'AC', 'Title', 'Preconditions', 'Steps', 'Test Data', 'Expected', 'Priority', 'Type', 'Execution', 'Technique'];
+    const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    return '\ufeff' + [cols.join(','), ...tcs.map(x => cols.map(c => q(c === 'ID' ? x.id : x[c])).join(','))].join('\r\n');
+  }
+  function itmsFileBase(md) {
+    const m = md.match(/^# Test Cases\s*[—-]\s*(.+)$/m);
+    return m ? m[1].trim().replace(/[^\w\-]+/g, '_').slice(0, 50) : 'testcases';
+  }
+
+  el.thread.addEventListener('click', e => {
+    const b = e.target.closest('[data-it-md],[data-it-csv],[data-it-cmd],[data-it-fix]');
+    if (!b || !current) return;
+    const idx = +(b.dataset.itMd || b.dataset.itCsv || b.dataset.itCmd || b.dataset.itFix);
+    const msg = getChat(current.id)[idx];
+    if (!msg) return;
+    const md = extractTestcasesMd(msg.text);
+    if (b.dataset.itMd !== undefined) downloadText('testcases.md', md, 'text/markdown');
+    else if (b.dataset.itCsv !== undefined) downloadText(itmsFileBase(md) + '.csv', itmsCsv(md), 'text/csv');
+    else if (b.dataset.itCmd !== undefined) copyText(t('itCmdText'));
+    else {
+      const r = validateItms(md);
+      el.input.value = t('itFixPrompt') + '\n' + r.errors.map(x => '- ' + x).join('\n');
+      autoGrow(); el.input.focus();
+    }
+  });
+
+  /* ================= Luật riêng của team (lưu theo agent, chỉ trong trình duyệt) ================= */
+  const rulesKey = id => 'pb.rules.' + id;
+  const getRules = id => LS.get(rulesKey(id), '');
+  function updateRulesBtn() {
+    const btn = document.getElementById('rulesBtn');
+    if (!btn || !current) return;
+    btn.hidden = !current.teamRules;
+    btn.textContent = '📐 ' + t('rulesBtn') + (getRules(current.id).trim() ? ' ✓' : '');
+  }
+  document.getElementById('rulesBtn').addEventListener('click', () => {
+    document.getElementById('rulesText').value = getRules(current.id);
+    document.getElementById('rulesDlg').showModal();
+  });
+  document.getElementById('rulesCancel').addEventListener('click', () => document.getElementById('rulesDlg').close());
+  document.getElementById('rulesForm').addEventListener('submit', () => {
+    LS.set(rulesKey(current.id), document.getElementById('rulesText').value);
+    updateRulesBtn();
+    toast(t('rulesSaved'));
+  });
+
+  /* ---- Model miễn phí: Gemma qua Cloudflare Workers AI (Worker /ai/chat) ---- */
+  function freeNote() {
+    return workerBase() ? `<div class="key-warning soft free-note">🆓 ${esc(t('freeInfo'))}</div>`
+      : `<div class="key-warning">${esc(t('freeNeedWorker'))}<br><button type="button" class="btn btn-sm" data-open-settings>${esc(t('settings'))}</button></div>`;
+  }
+  async function streamFree(system, apiMessages, reply, signal, id) {
+    const base = workerBase();
+    if (!base) throw Object.assign(new Error(t('freeNeedWorker')), { friendly: true });
+    const toText = c => typeof c === 'string' ? c : (c || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
+    const messages = apiMessages.map(m => ({ role: m.role, content: toText(m.content) }));
+    let res;
+    try {
+      res = await fetch(base + '/ai/chat', {
+        method: 'POST', signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system, messages, max_tokens: 1500 })
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw Object.assign(new Error(t('freeNet')), { friendly: true });
+    }
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      const key = { QUOTA: 'freeQuota', NO_AI: 'freeNoAi', FORBIDDEN: 'dlErr_FORBIDDEN' }[j.code] || '';
+      throw Object.assign(new Error(key ? t(key) : (j.error || t('freeNet'))), { friendly: true });
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true }).replace(/\r/g, '');
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        let ev; try { ev = JSON.parse(data); } catch { continue; }
+        const piece = ev.response != null ? ev.response
+          : (ev.choices && ev.choices[0] && ((ev.choices[0].delta && ev.choices[0].delta.content) || (ev.choices[0].text))) || '';
+        if (piece) { reply.text += piece; if (current.id === id) scheduleLive(); }
+      }
+    }
+    if (!reply.text.trim()) throw Object.assign(new Error(t('freeEmpty')), { friendly: true });
+  }
+
+  /* ---- Nghe phát âm (miễn phí, có sẵn trong trình duyệt) ---- */
+  const VI_CHARS = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  function englishParts(text) {
+    const sel = String(window.getSelection ? window.getSelection() : '').trim();
+    if (sel) return sel;
+    const clean = String(text || '').replace(/```[\s\S]*?```/g, ' ')
+      .split('\n').filter(l => !/❌|\bwrong\b|\bsai\b/i.test(l)).join('\n')     // không đọc câu sai
+      .replace(/[*_`#>|]/g, ' ').replace(/\/[^/\n]{1,40}\//g, ' ');
+    const pieces = clean.split(/(?<=[.!?])\s+|\n+|[“”"]/).map(x => x.replace(/^[-•\d.)\s❌✅💡📝→]+/, '').trim());
+    return pieces.filter(x => /[a-z]{2,}/i.test(x) && !VI_CHARS.test(x) && x.split(/\s+/).length >= 2)
+      .map(x => /[.!?]$/.test(x) ? x : x + '.').join(' ');
+  }
+  function speakEnglish(text) {
+    const say = englishParts(text);
+    if (!say) { toast(t('noEnglish')); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(say);
+    u.lang = 'en-US'; u.rate = 0.92;
+    const v = speechSynthesis.getVoices().find(x => /en[-_]US/i.test(x.lang) && /Google|Natural|Samantha|Aria|Jenny/i.test(x.name)) ||
+      speechSynthesis.getVoices().find(x => /^en/i.test(x.lang));
+    if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  }
+
+  /* ---- Luyện nói: nhận giọng nói tiếng Anh (Chrome / Edge, miễn phí) ---- */
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  function stopListening() { if (rec) { try { rec.stop(); } catch { /* bỏ qua */ } rec = null; } const b = document.getElementById('micBtn'); if (b) b.classList.remove('on'); }
+  function toggleMic() {
+    if (!SR) { toast(t('micUnsupported')); return; }
+    if (rec) { stopListening(); return; }
+    rec = new SR();
+    rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = true;
+    const startText = el.input.value ? el.input.value.replace(/\s*$/, ' ') : '';
+    rec.onresult = e => {
+      let txt = '';
+      for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript;
+      el.input.value = startText + txt.trim();
+      autoGrow();
+    };
+    rec.onerror = ev => { if (ev.error === 'not-allowed') toast(t('micDenied')); stopListening(); };
+    rec.onend = () => { rec = null; const b = document.getElementById('micBtn'); if (b) b.classList.remove('on'); };
+    rec.start();
+    document.getElementById('micBtn').classList.add('on');
+  }
+  document.getElementById('micBtn').addEventListener('click', toggleMic);
+
   function send() {
+    stopListening();
     if (running[current.id]) { running[current.id].abort(); return; }
     const text = el.input.value.trim();
     if (!text && !attachments.length) return;
-    if (!settings.apiKey) { openSettings(t('needKey')); return; }
+    if (!settings.apiKey && current.provider !== 'free') { openSettings(t('needKey')); return; }
     const msgs = getChat(current.id);
     while (msgs.length && msgs[msgs.length - 1].error) msgs.pop();
     msgs.push({ role: 'user', text, images: attachments });
@@ -626,7 +896,7 @@
 
   function retry() {
     if (running[current.id]) return;
-    if (!settings.apiKey) { openSettings(t('needKey')); return; }
+    if (!settings.apiKey && current.provider !== 'free') { openSettings(t('needKey')); return; }
     const msgs = getChat(current.id);
     while (msgs.length && msgs[msgs.length - 1].role === 'assistant') msgs.pop();
     if (!msgs.length) return;
@@ -705,17 +975,24 @@
     try { h = new URL(u).hostname.toLowerCase(); } catch { return null; }
     if (/(^|\.)(tiktok\.com|douyin\.com)$/.test(h)) return 'tiktok';
     if (/(^|\.)(facebook\.com|fb\.watch|fb\.com)$/.test(h)) return 'facebook';
+    if (/(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(h)) return 'youtube';
     return null;
   }
   const extractLinks = text => [...new Set((text.match(/https?:\/\/[^\s"'<>]+/g) || []).map(u => u.replace(/[),.;!?]+$/, '')))];
 
   function renderTool() {
+    if (current.tool === 'vault') { renderVault(); return; }
+    if (current.tool === 'studio') { renderStudio(); return; }
+    if (current.tool === 'market') { renderMarket(); return; }
     if (current.tool !== 'video-downloader') { el.thread.innerHTML = ''; return; }
     const api = dlApi();
     el.thread.innerHTML = `<div class="dl">
       <form class="dl-form" id="dlForm">
         <textarea id="dlInput" rows="3" placeholder="${esc(t('dlPh'))}">${esc(dl.input)}</textarea>
         <div class="dl-buttons">
+          <label class="mk-sel dl-q" title="${esc(t('dlQualityHint'))}">YouTube
+            <select id="dlQ">${['720', '1080', '1440', '2160', 'max'].map(q => `<option value="${q}" ${LS.get('pb.dl.q', '1080') === q ? 'selected' : ''}>${q === 'max' ? 'Max' : q + 'p'}</option>`).join('')}</select>
+          </label>
           <button type="button" class="btn" id="dlPaste">${esc(t('dlPaste'))}</button>
           <button type="submit" class="send-btn" id="dlGo" ${dl.busy ? 'disabled' : ''}>${esc(dl.busy ? t('dlWorking') : t('dlGet'))}</button>
         </div>
@@ -739,6 +1016,7 @@
         runDownload();
       } catch { toast(t('dlClipDenied')); inp.focus(); }
     });
+    $('#dlQ').addEventListener('change', e => LS.set('pb.dl.q', e.target.value));
     const clr = $('#dlClear');
     if (clr) clr.addEventListener('click', () => { dl.results = []; renderTool(); });
     if (matchMedia('(min-width: 861px)').matches && !dl.busy) inp.focus();
@@ -754,6 +1032,7 @@
     return (base + suffix).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 100) + '.' + (item.ext || 'mp4');
   }
   function itemHref(r, item) {
+    if (item.direct) return item.url;   // link cobalt: tải thẳng, không qua proxy
     const api = dlApi();
     if (!api) return item.url;
     return `${api}/download?src=${encodeURIComponent(item.url)}&name=${encodeURIComponent(fileName(r, item))}`;
@@ -764,20 +1043,22 @@
       return `<article class="dl-card loading"><div class="dl-body"><p class="dl-link">${esc(r.link)}</p><p class="thinking">${esc(t('dlWorking'))}</p></div></article>`;
     }
     if (r.error) {
-      return `<article class="dl-card error"><div class="dl-body"><p class="dl-link">${esc(r.link)}</p><p>${esc(t('dlErr_' + r.error))}</p></div></article>`;
+      return `<article class="dl-card error"><div class="dl-body"><p class="dl-link">${esc(r.link)}</p><p>${esc(t('dlErr_' + r.error))}</p>${r.detail ? `<p class="dl-sub"><code>${esc(r.detail)}</code></p>` : ''}</div></article>`;
     }
     const api = dlApi();
     const primary = ['video_hd', 'video'];
     const items = r.items || [];
     const firstPrimary = items.findIndex(it => primary.includes(it.kind));
     const buttons = items.map((it, i) => {
-      const label = it.kind === 'image' ? t('k_image', { n: it.index }) : t('k_' + it.kind);
+      const label = it.kind === 'image' ? t('k_image', { n: it.index })
+        : r.platform === 'youtube' && it.kind === 'video_hd' ? t('k_yt_video', { q: it.label || '' })
+        : t('k_' + it.kind);
       const size = fmtSize(it.size);
       const cls = i === firstPrimary ? 'dl-btn primary' : 'dl-btn';
-      const attrs = api ? '' : 'target="_blank" rel="noopener noreferrer"';
+      const attrs = api && !it.direct ? '' : 'target="_blank" rel="noopener noreferrer"';
       return `<a class="${cls}" href="${esc(itemHref(r, it))}" ${attrs}>⬇ ${esc(label)}${size ? ` <small>${esc(size)}</small>` : ''}</a>`;
     }).join('');
-    const meta = [r.platform === 'tiktok' ? 'TikTok' : 'Facebook', r.author ? t('by', { a: r.author }) : '', r.duration ? r.duration + 's' : ''].filter(Boolean).join(' · ');
+    const meta = [{ tiktok: 'TikTok', facebook: 'Facebook', youtube: 'YouTube' }[r.platform] || r.platform, r.author ? t('by', { a: r.author }) : '', r.duration ? r.duration + 's' : ''].filter(Boolean).join(' · ');
     return `<article class="dl-card">
       ${r.cover ? `<img class="dl-cover" src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}
       <div class="dl-body">
@@ -792,11 +1073,11 @@
 
   async function resolveViaApi(link) {
     let res;
-    try { res = await fetch(`${dlApi()}/resolve?url=${encodeURIComponent(link)}`); }
+    try { res = await fetch(`${dlApi()}/resolve?url=${encodeURIComponent(link)}&q=${encodeURIComponent(LS.get('pb.dl.q', '1080'))}`); }
     catch { throw Object.assign(new Error(), { code: 'NET' }); }
     const j = await res.json().catch(() => null);
     if (!j) throw Object.assign(new Error(), { code: 'NET' });
-    if (!j.ok) throw Object.assign(new Error(), { code: j.code || 'FAILED' });
+    if (!j.ok) throw Object.assign(new Error(), { code: j.code || 'FAILED', detail: j.code === 'YT_FAIL' ? j.message : '' });
     return j;
   }
 
@@ -848,7 +1129,7 @@
         else throw Object.assign(new Error(), { code: 'NEED_API' });
         Object.assign(r, data, { loading: false });
       } catch (e) {
-        Object.assign(r, { loading: false, error: e.code || 'FAILED' });
+        Object.assign(r, { loading: false, error: e.code || 'FAILED', detail: e.detail || '' });
       }
       if (isTool(current)) renderTool();
       if (batch.length > 1) await new Promise(res => setTimeout(res, 1100)); // tránh bị giới hạn tốc độ
@@ -856,6 +1137,791 @@
     dl.busy = false;
     if (isTool(current)) renderTool();
   }
+
+  /* ================= Agent công cụ: Biên tập video nhanh (chạy hoàn toàn trong trình duyệt) ================= */
+  const STUDIO_KEY = 'pb.studio';
+  const STUDIO_PRESETS = {
+    none: { b: 100, c: 100, s: 100, h: 0, sepia: 0, gray: 0 },
+    cinema: { b: 96, c: 112, s: 108, h: 0, sepia: 12, gray: 0 },
+    vivid: { b: 104, c: 108, s: 140, h: 0, sepia: 0, gray: 0 },
+    warm: { b: 102, c: 104, s: 112, h: -8, sepia: 22, gray: 0 },
+    cool: { b: 100, c: 106, s: 96, h: 12, sepia: 0, gray: 0 },
+    mono: { b: 102, c: 118, s: 100, h: 0, sepia: 0, gray: 100 },
+    retro: { b: 98, c: 92, s: 82, h: -6, sepia: 38, gray: 0 }
+  };
+  const studio = {
+    video: null, src: '', name: '', raf: 0, exporting: false, progress: 0, out: null, outName: '', error: '', busy: '',
+    logo: null,
+    cfg: Object.assign({ aspect: '9:16', preset: 'cinema', b: 96, c: 112, s: 108, h: 0, sepia: 12, gray: 0, zoom: 6, speed: 1, vignette: true, text: '', textPos: 'top', logoPos: 'br', logoOpacity: 85 }, LS.get(STUDIO_KEY, {}))
+  };
+  const saveStudio = () => LS.set(STUDIO_KEY, studio.cfg);
+
+  function studioSize(vw, vh) {
+    const a = studio.cfg.aspect;
+    if (a === '9:16') return vh >= 1000 || vw >= 1000 ? [1080, 1920] : [720, 1280];
+    if (a === '1:1') return vw >= 1000 ? [1080, 1080] : [720, 720];
+    if (a === '16:9') return vw >= 1000 ? [1920, 1080] : [1280, 720];
+    const k = Math.min(1, 1920 / Math.max(vw, vh));
+    return [Math.round(vw * k / 2) * 2, Math.round(vh * k / 2) * 2];
+  }
+
+  function wrapText(ctx, text, maxW) {
+    const words = text.split(/\s+/), lines = []; let cur = '';
+    for (const w of words) { const tst = cur ? cur + ' ' + w : w; if (ctx.measureText(tst).width > maxW && cur) { lines.push(cur); cur = w; } else cur = tst; }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+
+  function studioDraw(ctx, W, H, v, progress) {
+    const c = studio.cfg;
+    const vw = v.videoWidth, vh = v.videoHeight;
+    if (!vw) return;
+    ctx.save();
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    ctx.filter = `brightness(${c.b}%) contrast(${c.c}%) saturate(${c.s}%) hue-rotate(${c.h}deg) sepia(${c.sepia}%) grayscale(${c.gray}%)`;
+    const z = 1 + (c.zoom / 100) * Math.min(1, Math.max(0, progress));
+    const scale = Math.max(W / vw, H / vh) * z;
+    const dw = vw * scale, dh = vh * scale;
+    ctx.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    ctx.filter = 'none';
+    if (c.vignette) {
+      const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    if (c.text.trim()) {
+      const fs = Math.round(Math.min(W, H) * 0.062);
+      ctx.font = `800 ${fs}px "Be Vietnam Pro", system-ui, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const lines = wrapText(ctx, c.text.trim(), W * 0.86).slice(0, 3);
+      const y0 = c.textPos === 'top' ? H * 0.12 : H * 0.84 - (lines.length - 1) * fs * 1.2;
+      lines.forEach((ln, i) => {
+        const y = y0 + i * fs * 1.2;
+        ctx.lineWidth = Math.max(4, fs * 0.14); ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.lineJoin = 'round';
+        ctx.strokeText(ln, W / 2, y);
+        ctx.fillStyle = '#fff'; ctx.fillText(ln, W / 2, y);
+      });
+    }
+    if (studio.logo) {
+      const lw = Math.min(W, H) * 0.16, lh = lw * studio.logo.height / studio.logo.width, m = Math.min(W, H) * 0.04;
+      const x = c.logoPos.endsWith('l') ? m : W - lw - m, y = c.logoPos.startsWith('t') ? m : H - lh - m;
+      ctx.globalAlpha = c.logoOpacity / 100; ctx.drawImage(studio.logo, x, y, lw, lh); ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function stopStudio() {
+    cancelAnimationFrame(studio.raf); studio.raf = 0;
+    if (studio.video && !studio.exporting) studio.video.pause();
+  }
+  function previewLoop() {
+    const cv = document.getElementById('stCanvas');
+    if (!cv || !studio.video || studio.exporting) return;
+    const v = studio.video, [W, H] = studioSize(v.videoWidth, v.videoHeight);
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    studioDraw(cv.getContext('2d'), W, H, v, v.duration ? v.currentTime / v.duration : 0);
+    studio.raf = requestAnimationFrame(previewLoop);
+  }
+
+  function loadStudioVideo(url, name) {
+    stopStudio();
+    if (studio.src && studio.src.startsWith('blob:')) URL.revokeObjectURL(studio.src);
+    if (studio.out) URL.revokeObjectURL(studio.out.url);
+    studio.out = null;
+    const v = document.createElement('video');
+    v.src = url; v.muted = true; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+    studio.video = v; studio.src = url; studio.name = name || 'video'; studio.error = '';
+    v.addEventListener('loadedmetadata', () => { renderStudio(); v.playbackRate = studio.cfg.speed; v.play().catch(() => {}); previewLoop(); }, { once: true });
+    v.addEventListener('error', () => { studio.error = t('stLoadErr'); studio.video = null; renderStudio(); }, { once: true });
+  }
+
+  async function loadFromLink(link) {
+    const platform = detectPlatform(link);
+    if (!platform) { studio.error = t('dlErr_UNSUPPORTED'); renderStudio(); return; }
+    if (!workerBase()) { studio.error = t('stNeedWorker'); renderStudio(); return; }
+    studio.busy = t('stFetching'); studio.error = ''; renderStudio();
+    try {
+      const data = await resolveViaApi(link);
+      const items = data.items || [];
+      const it = items.find(x => x.kind === 'video') || items.find(x => x.kind === 'video_hd');
+      if (!it) throw Object.assign(new Error(), { code: 'FAILED' });
+      const href = it.direct ? it.url : `${workerBase()}/download?src=${encodeURIComponent(it.url)}&name=video.mp4`;
+      const res = await fetch(href);
+      if (!res.ok) throw Object.assign(new Error(), { code: 'NET' });
+      const blob = await res.blob();
+      studio.busy = '';
+      loadStudioVideo(URL.createObjectURL(blob), (data.title || platform).slice(0, 40));
+    } catch (e) {
+      studio.busy = '';
+      studio.error = !e.code || e.code === 'NET' ? t('stLinkFetchErr') : t('dlErr_' + e.code);
+      renderStudio();
+    }
+  }
+
+  function pickMime() {
+    const list = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  }
+
+  async function exportStudio() {
+    const v = studio.video;
+    if (!v || studio.exporting) return;
+    const mime = pickMime();
+    if (!mime) { toast(t('stNoRecorder')); return; }
+    stopStudio();
+    studio.exporting = true; studio.progress = 0; renderStudio();
+    const [W, H] = studioSize(v.videoWidth, v.videoHeight);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    const stream = cv.captureStream(30);
+    if (!studio.audio) {
+      try {
+        const actx = new (window.AudioContext || window.webkitAudioContext)();
+        const srcNode = actx.createMediaElementSource(v);
+        const dest = actx.createMediaStreamDestination();
+        srcNode.connect(dest);
+        studio.audio = { actx, dest, video: v };
+      } catch { /* không có tiếng: xuất video câm */ }
+    }
+    if (studio.audio && studio.audio.video === v) {
+      try { await studio.audio.actx.resume(); } catch { /* bỏ qua */ }
+      studio.audio.dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
+    }
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: W * H >= 1920 * 1080 ? 8e6 : 5e6, audioBitsPerSecond: 160000 });
+    const chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const done = new Promise(r => { rec.onstop = r; });
+    v.pause(); v.loop = false; v.muted = false; v.playbackRate = studio.cfg.speed;
+    v.currentTime = 0;
+    await new Promise(r => { if (!v.seeking) r(); else v.addEventListener('seeked', r, { once: true }); });
+    let ended = false;
+    const onEnd = () => { ended = true; };
+    v.addEventListener('ended', onEnd, { once: true });
+    rec.start(500);
+    try { await v.play(); } catch { ended = true; }
+    await new Promise(resolve => {
+      const tick = () => {
+        studioDraw(ctx, W, H, v, v.duration ? v.currentTime / v.duration : 0);
+        studio.progress = v.duration ? v.currentTime / v.duration : 0;
+        const bar = document.getElementById('stBar'); if (bar) bar.style.width = (studio.progress * 100).toFixed(1) + '%';
+        if (ended || !studio.exporting) { resolve(); return; }
+        requestAnimationFrame(tick);
+      };
+      tick();
+    });
+    v.removeEventListener('ended', onEnd);
+    rec.stop(); await done;
+    v.pause(); v.muted = true; v.loop = true;
+    const cancelled = !studio.exporting;
+    studio.exporting = false;
+    if (!cancelled && chunks.length) {
+      const type = mime.split(';')[0];
+      const blob = new Blob(chunks, { type });
+      const ext = type === 'video/mp4' ? 'mp4' : 'webm';
+      studio.out = { url: URL.createObjectURL(blob), size: blob.size, ext };
+      studio.outName = `${studio.name.replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'video'}_edit.${ext}`;
+    }
+    renderStudio();
+    v.play().catch(() => {});
+  }
+
+  function renderStudio() {
+    if (!current || current.tool !== 'studio') return;
+    const c = studio.cfg, v = studio.video;
+    const opt = (val, label, cur) => `<option value="${val}" ${String(cur) === String(val) ? 'selected' : ''}>${esc(label)}</option>`;
+    const range = (key, label, min, max) => `<label class="st-range"><span>${esc(label)} <b id="stv-${key}">${c[key]}</b></span><input type="range" data-st="${key}" min="${min}" max="${max}" step="1" value="${c[key]}"></label>`;
+    el.thread.innerHTML = `<div class="studio">
+      <div class="st-src dl-form">
+        <div class="st-row">
+          <label class="btn st-file">📁 ${esc(t('stPick'))}<input type="file" id="stFile" accept="video/*" hidden></label>
+          <input id="stLink" class="vault-in" placeholder="${esc(t('stLinkPh'))}" spellcheck="false">
+          <button type="button" class="btn" id="stLoad">${esc(t('stLoadLink'))}</button>
+        </div>
+        <p class="dl-note">${esc(t('stOwnNote'))}</p>
+      </div>
+      ${studio.busy ? `<div class="mk-loading"><div class="scan"></div><p>${esc(studio.busy)}</p></div>` : ''}
+      ${studio.error ? `<div class="key-warning">${esc(studio.error)}</div>` : ''}
+      ${v ? `<div class="st-main">
+        <div class="st-stage"><canvas id="stCanvas"></canvas>
+          ${studio.exporting ? `<div class="st-progress"><div class="meter"><i id="stBar" style="width:${(studio.progress * 100).toFixed(1)}%"></i></div><p>${esc(t('stExporting'))}</p><button type="button" class="btn btn-sm" id="stCancel">${esc(t('cancel'))}</button></div>` : ''}
+        </div>
+        <div class="st-panel">
+          <div class="st-group"><h4>${esc(t('stFrame'))}</h4>
+            <div class="vault-tags">${[['9:16', '9:16 TikTok/Shorts'], ['1:1', '1:1'], ['16:9', '16:9 YouTube'], ['keep', t('stKeep')]].map(([k, l]) => `<button type="button" class="tag${c.aspect === k ? ' on' : ''}" data-st-aspect="${k}">${esc(l)}</button>`).join('')}</div>
+          </div>
+          <div class="st-group"><h4>${esc(t('stColor'))}</h4>
+            <div class="vault-tags">${Object.keys(STUDIO_PRESETS).map(k => `<button type="button" class="tag${c.preset === k ? ' on' : ''}" data-st-preset="${k}">${esc(t('stP_' + k))}</button>`).join('')}</div>
+            ${range('b', t('stBright'), 60, 140)}${range('c', t('stContrast'), 60, 160)}${range('s', t('stSat'), 0, 200)}${range('h', t('stHue'), -30, 30)}
+          </div>
+          <div class="st-group"><h4>${esc(t('stMotion'))}</h4>
+            ${range('zoom', t('stZoom'), 0, 20)}
+            <label class="st-range"><span>${esc(t('stSpeed'))}</span><select data-st-sel="speed">${[0.75, 0.9, 1, 1.1, 1.25, 1.5].map(x => opt(x, x + 'x', c.speed)).join('')}</select></label>
+            <label class="check"><input type="checkbox" data-st-check="vignette" ${c.vignette ? 'checked' : ''}> ${esc(t('stVignette'))}</label>
+          </div>
+          <div class="st-group"><h4>${esc(t('stTextLogo'))}</h4>
+            <input class="vault-in" data-st-text placeholder="${esc(t('stTextPh'))}" value="${esc(c.text)}">
+            <div class="st-row">
+              <select data-st-sel="textPos">${opt('top', t('stTop'), c.textPos)}${opt('bottom', t('stBottom'), c.textPos)}</select>
+              <label class="btn btn-sm">🖼 ${esc(studio.logo ? t('stLogoChange') : t('stLogo'))}<input type="file" id="stLogo" accept="image/png,image/webp,image/jpeg" hidden></label>
+              ${studio.logo ? `<select data-st-sel="logoPos">${opt('tl', '↖', c.logoPos)}${opt('tr', '↗', c.logoPos)}${opt('bl', '↙', c.logoPos)}${opt('br', '↘', c.logoPos)}</select><button type="button" class="btn btn-sm btn-ghost" id="stLogoRm">✕</button>` : ''}
+            </div>
+          </div>
+          <div class="st-export">
+            <button type="button" class="send-btn" id="stExport" ${studio.exporting ? 'disabled' : ''}>🎬 ${esc(t('stExport'))}</button>
+            <p class="dl-note">${esc(t('stExportNote', { sec: v.duration ? Math.ceil(v.duration / c.speed) : '?' }))}</p>
+            ${studio.out ? `<a class="dl-btn primary" href="${studio.out.url}" download="${esc(studio.outName)}">⬇ ${esc(studio.outName)} <small>${fmtSize(studio.out.size)}</small></a>${studio.out.ext === 'webm' ? `<p class="dl-note">${esc(t('stWebm'))}</p>` : ''}` : ''}
+          </div>
+        </div>
+      </div>` : `<div class="mk-empty"><p>${esc(t('stEmpty'))}</p></div>`}
+    </div>`;
+
+    const f = $('#stFile');
+    f.addEventListener('change', () => { const file = f.files[0]; if (file) loadStudioVideo(URL.createObjectURL(file), file.name.replace(/\.[^.]+$/, '')); });
+    $('#stLoad').addEventListener('click', () => { const l = $('#stLink').value.trim(); if (l) loadFromLink(l); });
+    if (v) {
+      cancelAnimationFrame(studio.raf);
+      if (!studio.exporting) { if (v.paused) v.play().catch(() => {}); previewLoop(); }
+      const lg = $('#stLogo');
+      lg.addEventListener('change', () => {
+        const file = lg.files[0]; if (!file) return;
+        const img = new Image(); img.onload = () => { studio.logo = img; renderStudio(); }; img.src = URL.createObjectURL(file);
+      });
+      const rm = $('#stLogoRm'); if (rm) rm.addEventListener('click', () => { studio.logo = null; renderStudio(); });
+      $('#stExport').addEventListener('click', exportStudio);
+      const cc = $('#stCancel'); if (cc) cc.addEventListener('click', () => { studio.exporting = false; });
+    }
+  }
+
+  el.thread.addEventListener('input', e => {
+    if (!current || current.tool !== 'studio') return;
+    const r = e.target.closest('[data-st]');
+    if (r) {
+      studio.cfg[r.dataset.st] = +r.value;
+      if (['b', 'c', 's', 'h'].includes(r.dataset.st)) studio.cfg.preset = 'custom';
+      const lab = document.getElementById('stv-' + r.dataset.st); if (lab) lab.textContent = r.value;
+      saveStudio(); return;
+    }
+    if (e.target.matches('[data-st-text]')) { studio.cfg.text = e.target.value; saveStudio(); }
+  });
+  el.thread.addEventListener('change', e => {
+    if (!current || current.tool !== 'studio') return;
+    const s = e.target.closest('[data-st-sel]');
+    if (s) { const k = s.dataset.stSel; studio.cfg[k] = k === 'speed' ? +s.value : s.value; if (k === 'speed' && studio.video) studio.video.playbackRate = +s.value; saveStudio(); renderStudio(); return; }
+    const ch = e.target.closest('[data-st-check]');
+    if (ch) { studio.cfg[ch.dataset.stCheck] = ch.checked; saveStudio(); }
+  });
+  el.thread.addEventListener('click', e => {
+    if (!current || current.tool !== 'studio') return;
+    const a = e.target.closest('[data-st-aspect]');
+    if (a) { studio.cfg.aspect = a.dataset.stAspect; saveStudio(); renderStudio(); return; }
+    const p = e.target.closest('[data-st-preset]');
+    if (p) { Object.assign(studio.cfg, STUDIO_PRESETS[p.dataset.stPreset], { preset: p.dataset.stPreset }); saveStudio(); renderStudio(); }
+  });
+
+  /* ================= Agent công cụ: Sổ tay của tôi ================= */
+  const VAULT_KEY = 'pb.vault';
+  let vault = LS.get(VAULT_KEY, []);
+  const saveVault = () => LS.set(VAULT_KEY, vault);
+  const vstate = { q: '', tag: '', editing: null };
+  const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+  const parseTags = s => [...new Set(String(s || '').split(/[,#]/).map(x => x.trim()).filter(Boolean))];
+
+  function vaultItem(v) {
+    const isUrl = /^https?:\/\//i.test(v.url || '');
+    const letter = (v.title || hostOf(v.url) || '?').trim().charAt(0).toUpperCase();
+    return `<article class="vault-item${v.pinned ? ' pinned' : ''}" data-vid="${esc(v.id)}">
+      <div class="vault-ico" aria-hidden="true">${isUrl ? esc(letter) : '📝'}</div>
+      <div class="vault-main">
+        <div class="vault-title">${v.pinned ? '★ ' : ''}${esc(v.title || hostOf(v.url) || v.url)}</div>
+        ${isUrl ? `<a class="vault-url" href="${esc(v.url)}" target="_blank" rel="noopener" data-vopen="${esc(v.id)}">${esc(v.url)}</a>` : (v.url ? `<div class="vault-url">${esc(v.url)}</div>` : '')}
+        ${v.note ? `<div class="vault-note">${esc(v.note)}</div>` : ''}
+        ${(v.tags || []).length ? `<div class="vault-chips">${v.tags.map(tg => `<span>#${esc(tg)}</span>`).join('')}</div>` : ''}
+      </div>
+      <div class="vault-act">
+        ${isUrl ? `<a class="btn btn-sm" href="${esc(v.url)}" target="_blank" rel="noopener" data-vopen="${esc(v.id)}">${esc(t('vOpen'))} ↗</a>` : ''}
+        <button type="button" class="btn btn-sm btn-ghost" data-vcopy="${esc(v.id)}">${esc(t('copy'))}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-vpin="${esc(v.id)}">${v.pinned ? '★' : '☆'}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-vedit="${esc(v.id)}">${esc(t('vEdit'))}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-vdel="${esc(v.id)}" aria-label="${esc(t('vDelete'))}">✕</button>
+      </div>
+    </article>`;
+  }
+
+  function renderVault() {
+    const q = vstate.q.toLowerCase();
+    const tags = [...new Set(vault.flatMap(v => v.tags || []))].sort();
+    if (vstate.tag && !tags.includes(vstate.tag)) vstate.tag = '';
+    const items = vault
+      .filter(v => (!vstate.tag || (v.tags || []).includes(vstate.tag)) &&
+        (!q || [v.title, v.url, v.note, (v.tags || []).join(' ')].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.used || b.created || 0) - (a.used || a.created || 0));
+    const ed = vstate.editing ? vault.find(v => v.id === vstate.editing) : null;
+    el.thread.innerHTML = `<div class="vault">
+      <form class="dl-form vault-form" id="vForm">
+        <input id="vUrl" class="vault-in" placeholder="${esc(t('vUrlPh'))}" value="${esc(ed ? ed.url : '')}" autocomplete="off" spellcheck="false">
+        <div class="vault-row">
+          <input id="vTitle" class="vault-in" placeholder="${esc(t('vTitlePh'))}" value="${esc(ed ? ed.title : '')}" autocomplete="off">
+          <input id="vTags" class="vault-in" placeholder="${esc(t('vTagsPh'))}" value="${esc(ed ? (ed.tags || []).join(', ') : '')}" autocomplete="off">
+        </div>
+        <textarea id="vNote" rows="2" placeholder="${esc(t('vNotePh'))}">${esc(ed ? ed.note || '' : '')}</textarea>
+        <div class="dl-buttons">
+          ${ed ? `<button type="button" class="btn" id="vCancel">${esc(t('cancel'))}</button>` : ''}
+          <button type="submit" class="send-btn">${esc(ed ? t('vUpdate') : t('vSave'))}</button>
+        </div>
+      </form>
+      <p class="dl-note">${esc(t('vWarn'))}</p>
+      ${vault.length ? `<div class="vault-tools">
+        <input id="vSearch" class="vault-in" type="search" placeholder="${esc(t('vSearchPh'))}" value="${esc(vstate.q)}">
+        ${tags.length ? `<div class="vault-tags">${['', ...tags].map(tg => `<button type="button" class="tag${vstate.tag === tg ? ' on' : ''}" data-vtag="${esc(tg)}">${tg ? '#' + esc(tg) : esc(t('vAll'))}</button>`).join('')}</div>` : ''}
+      </div>` : ''}
+      <div class="vault-list">${items.length ? items.map(vaultItem).join('') : `<p class="dl-note">${esc(vault.length ? t('vNoMatch') : t('vEmpty'))}</p>`}</div>
+    </div>`;
+
+    const urlIn = $('#vUrl'), titleIn = $('#vTitle');
+    const autoTitle = () => { if (!titleIn.value.trim() && hostOf(urlIn.value.trim())) titleIn.value = hostOf(urlIn.value.trim()); };
+    urlIn.addEventListener('change', autoTitle);
+    urlIn.addEventListener('paste', () => setTimeout(autoTitle, 0));
+    $('#vForm').addEventListener('submit', e => {
+      e.preventDefault();
+      let url = urlIn.value.trim();
+      const note = $('#vNote').value.trim();
+      if (!url && !note) { urlIn.focus(); return; }
+      if (url && !/^[a-z]+:\/\//i.test(url) && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(url)) url = 'https://' + url;
+      const data = { url, title: titleIn.value.trim() || hostOf(url) || note.slice(0, 40), tags: parseTags($('#vTags').value), note };
+      if (ed) Object.assign(ed, data);
+      else vault.unshift({ id: 'v' + Date.now().toString(36), created: Date.now(), ...data });
+      vstate.editing = null;
+      saveVault(); toast(t('vSaved')); renderVault();
+    });
+    const c = $('#vCancel'); if (c) c.addEventListener('click', () => { vstate.editing = null; renderVault(); });
+    const sIn = $('#vSearch');
+    if (sIn) sIn.addEventListener('input', () => {
+      vstate.q = sIn.value;
+      const pos = sIn.selectionStart;
+      renderVault();
+      const n = $('#vSearch'); n.focus(); n.setSelectionRange(pos, pos);
+    });
+    if (matchMedia('(min-width: 861px)').matches && !vstate.q) urlIn.focus();
+  }
+
+  el.thread.addEventListener('click', e => {
+    if (!current || current.tool !== 'vault') return;
+    const tg = e.target.closest('[data-vtag],[data-vcopy],[data-vpin],[data-vedit],[data-vdel],[data-vopen]');
+    if (!tg) return;
+    const find = id => vault.find(v => v.id === id);
+    if (tg.dataset.vtag !== undefined) { vstate.tag = tg.dataset.vtag; renderVault(); return; }
+    if (tg.dataset.vopen) { const v = find(tg.dataset.vopen); if (v) { v.used = Date.now(); saveVault(); } return; }
+    if (tg.dataset.vcopy) { const v = find(tg.dataset.vcopy); if (v) copyText(v.url || v.note); return; }
+    if (tg.dataset.vpin) { const v = find(tg.dataset.vpin); if (v) { v.pinned = !v.pinned; saveVault(); renderVault(); } return; }
+    if (tg.dataset.vedit) { vstate.editing = tg.dataset.vedit; renderVault(); $('#vUrl').focus(); el.thread.scrollTop = 0; return; }
+    if (tg.dataset.vdel) {
+      const v = find(tg.dataset.vdel);
+      if (v && confirm(t('vDelConfirm', { name: v.title || v.url }))) { vault = vault.filter(x => x !== v); saveVault(); renderVault(); }
+    }
+  });
+
+  /* ================= Agent công cụ: Bản tin thị trường ================= */
+  const MK = { brief: 'pb.market.brief', seen: 'pb.market.seen', opts: 'pb.market.opts' };
+  const SYMBOLS = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE'];
+  const market = { brief: LS.get(MK.brief, null), busy: false, error: '', prices: {}, fng: null, ws: null, wsRetry: null, tab: 'crypto', started: 0 };
+  let mopts = { auto: 0, notify: false, minScore: 5, filter: 'all', ...LS.get(MK.opts, {}) };
+  const HAIKU = 'claude-haiku-5-5';
+  const feed = { items: [], fetchedAt: 0, feeds: [], error: '', loading: false, fresh: new Set(), known: null, timer: null };
+  const saveMopts = () => LS.set(MK.opts, mopts);
+
+  const MARKET_SYSTEM = `Bạn là trưởng nhóm phân tích thị trường (crypto, vĩ mô, địa chính trị) viết bản tin cho một nhà đầu tư cá nhân giao dịch long/short crypto, người không có thời gian theo dõi tin.
+
+NHIỆM VỤ: dùng công cụ web_search 6–10 lần để thu thập tin MỚI NHẤT (ưu tiên 24–48 giờ qua) về:
+1. Thị trường crypto: giá BTC/ETH, dòng tiền ETF, thanh lý, funding, sự kiện sàn, hack, quy định, token unlock.
+2. Kinh tế vĩ mô & tài chính: Fed / ECB / BoJ, lãi suất, CPI, việc làm, lợi suất trái phiếu, USD (DXY), chứng khoán Mỹ, vàng, dầu.
+3. Địa chính trị & quân sự: xung đột, trừng phạt, thuế quan, bầu cử, căng thẳng thương mại có thể gây biến động.
+4. Phát biểu & cuộc họp: chủ tịch Fed, Tổng thống Mỹ, Bộ Tài chính, SEC, G7/G20, OPEC, các cuộc họp đã diễn ra và sắp diễn ra.
+5. Thị trường dự đoán (Polymarket, Kalshi) và CME FedWatch nếu tìm được, để làm căn cứ xác suất.
+Ưu tiên nguồn uy tín: Reuters, Bloomberg, AP, CNBC, Financial Times, WSJ, CoinDesk, The Block, Cointelegraph, trang chính thức (federalreserve.gov…).
+
+QUY TẮC:
+- Chỉ đưa tin có trong kết quả tìm kiếm, kèm url nguồn thật. Không bịa tin, số liệu, câu phát biểu hay giờ họp. Không chắc thời gian thì để "".
+- Giờ ghi theo giờ Việt Nam (UTC+7), dạng "HH:mm dd/MM".
+- "impact" là ảnh hưởng ngắn hạn tới crypto: "bullish" | "bearish" | "neutral". "importance" 1–5 (5 = có thể làm thị trường biến động mạnh).
+- Xác suất là ước tính chủ quan đã hiệu chỉnh (không dùng 0 hoặc 100), nêu căn cứ; nếu có tỉ lệ từ Polymarket / FedWatch thì ghi rõ trong "basis".
+- "bias" là nhận định nghiêng về long / short / neutral cho khung thời gian ghi trong "horizon", kèm độ tin cậy; đây là phân tích tham khảo, không phải lời khuyên đầu tư.
+- Viết ngắn gọn, cụ thể, có con số.
+
+ĐẦU RA: CHỈ một đối tượng JSON hợp lệ, không markdown, không lời dẫn, đúng cấu trúc:
+{
+ "headline": "một câu tóm tắt tình hình nổi bật nhất",
+ "summary": "3–5 câu tổng quan thị trường",
+ "bias": {"direction": "long|short|neutral", "confidence": 0-100, "horizon": "24–72 giờ", "reason": "2–3 câu"},
+ "breaking": [ITEM, ...]            (3–8 tin nóng nhất),
+ "crypto": [ITEM, ...], "macro": [ITEM, ...], "geopolitics": [ITEM, ...], "speeches": [ITEM, ...]   (mỗi nhóm 2–6 tin),
+ "calendar": [{"time": "", "event": "", "importance": 1-5, "note": "dự báo / kỳ vọng"}]   (sự kiện 7 ngày tới),
+ "scenarios": [{"title": "", "probability": 1-99, "horizon": "", "trigger": "", "impact": "", "basis": ""}]   (3–5 kịch bản),
+ "levels": [{"asset": "BTC", "support": "", "resistance": "", "note": ""}],
+ "watch": ["điều cần theo dõi tiếp", ...]
+}
+ITEM = {"title": "", "summary": "1–2 câu", "impact": "bullish|bearish|neutral", "importance": 1-5, "assets": ["BTC"], "time": "", "source": "tên nguồn", "url": ""}`;
+
+  const CHEAP_SYSTEM = MARKET_SYSTEM
+    .replace(/NHIỆM VỤ:[\s\S]*?QUY TẮC:/, `NHIỆM VỤ: KHÔNG tìm kiếm web. Chỉ dựa vào DANH SÁCH TIN (tiêu đề, nguồn, giờ, link) do người dùng cung cấp, đã sắp xếp mới nhất trước, kèm điểm quan trọng 1–5 do máy chấm sơ bộ. Chọn lọc, gom nhóm, đánh giá lại mức quan trọng, phân tích ảnh hưởng tới crypto. Lịch sự kiện chỉ ghi những gì suy ra được từ danh sách; không biết thì để mảng rỗng.
+
+QUY TẮC:`)
+    .replace('Chỉ đưa tin có trong kết quả tìm kiếm, kèm url nguồn thật.', 'Chỉ đưa tin có trong danh sách, url phải chép đúng từ danh sách.');
+
+  const fmtPrice = n => n >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 0 }) : n >= 1 ? n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : n.toLocaleString('en-US', { maximumFractionDigits: 5 });
+  function agoText(ts) {
+    if (!ts) return '';
+    const m = Math.round((Date.now() - ts) / 60000);
+    if (m < 1) return t('mkJustNow');
+    if (m < 60) return t('mkMinAgo', { n: m });
+    const h = Math.floor(m / 60);
+    return h < 24 ? t('mkHourAgo', { n: h }) : new Date(ts).toLocaleString(settings.lang === 'en' ? 'en-GB' : 'vi-VN');
+  }
+
+  function startPrices() {
+    if (market.ws && market.ws.readyState <= 1) return;
+    clearTimeout(market.wsRetry);
+    try {
+      const streams = SYMBOLS.map(s => s.toLowerCase() + 'usdt@miniTicker').join('/');
+      const ws = new WebSocket('wss://stream.binance.com:9443/stream?streams=' + streams);
+      market.ws = ws;
+      ws.onmessage = ev => {
+        let m; try { m = JSON.parse(ev.data).data; } catch { return; }
+        if (!m || !m.s) return;
+        const sym = m.s.replace(/USDT$/, '');
+        const c = parseFloat(m.c), o = parseFloat(m.o);
+        const prev = market.prices[sym];
+        market.prices[sym] = { c, p: o ? (c - o) / o * 100 : 0 };
+        const cell = document.getElementById('px-' + sym);
+        if (cell) {
+          cell.querySelector('.px').textContent = '$' + fmtPrice(c);
+          const ch = cell.querySelector('.ch');
+          ch.textContent = (market.prices[sym].p >= 0 ? '+' : '') + market.prices[sym].p.toFixed(2) + '%';
+          cell.classList.toggle('up', market.prices[sym].p >= 0);
+          cell.classList.toggle('down', market.prices[sym].p < 0);
+          if (prev && prev.c !== c) {
+            cell.classList.remove('flash-up', 'flash-down');
+            void cell.offsetWidth;
+            cell.classList.add(c > prev.c ? 'flash-up' : 'flash-down');
+          }
+        }
+      };
+      ws.onclose = () => { market.ws = null; if (current && current.tool === 'market') market.wsRetry = setTimeout(startPrices, 5000); };
+      ws.onerror = () => { try { ws.close(); } catch { /* bỏ qua */ } };
+    } catch { /* trình duyệt chặn websocket */ }
+  }
+  function stopPrices() {
+    clearTimeout(market.wsRetry);
+    if (market.ws) { const w = market.ws; market.ws = null; w.onclose = null; try { w.close(); } catch { /* bỏ qua */ } }
+  }
+  async function loadFng() {
+    try {
+      const j = await (await fetch('https://api.alternative.me/fng/?limit=1')).json();
+      const d = j.data && j.data[0];
+      if (d) market.fng = { value: +d.value, cls: d.value_classification };
+      const n = document.getElementById('fng');
+      if (n && market.fng) n.innerHTML = fngHtml();
+    } catch { /* không có thì thôi */ }
+  }
+  const fngHtml = () => market.fng ? `<span class="lbl">Fear &amp; Greed</span><span class="px">${market.fng.value}</span><span class="ch">${esc(market.fng.cls)}</span>` : `<span class="lbl">Fear &amp; Greed</span><span class="px">—</span>`;
+
+  const impactCls = i => i === 'bullish' ? 'bull' : i === 'bearish' ? 'bear' : 'neu';
+  const impactTxt = i => t(i === 'bullish' ? 'mkBull' : i === 'bearish' ? 'mkBear' : 'mkNeu');
+  function newsItem(it, idx, key) {
+    const imp = Math.max(1, Math.min(5, +it.importance || 1));
+    return `<article class="news ${impactCls(it.impact)}">
+      <div class="news-top">
+        <span class="imp-badge">${esc(impactTxt(it.impact))}</span>
+        <span class="imp-dots" title="${esc(t('mkImportance'))} ${imp}/5">${'●'.repeat(imp)}${'○'.repeat(5 - imp)}</span>
+        ${(it.assets || []).slice(0, 4).map(a => `<span class="asset">${esc(a)}</span>`).join('')}
+        <span class="news-time">${esc(it.time || '')}</span>
+      </div>
+      <h4>${esc(it.title || '')}</h4>
+      ${it.summary ? `<p>${esc(it.summary)}</p>` : ''}
+      <div class="news-foot">
+        ${it.url && /^https?:/.test(it.url) ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.source || hostOf(it.url))} ↗</a>` : `<span>${esc(it.source || '')}</span>`}
+        <button type="button" class="link-btn" data-mask="${esc(key)}:${idx}">${esc(t('mkAsk'))}</button>
+      </div>
+    </article>`;
+  }
+
+  /* ---- Dòng tin LIVE (RSS qua Worker, miễn phí) ---- */
+  const CAT_LABEL = { crypto: 'mkTabCrypto', macro: 'mkTabMacro', geo: 'mkTabGeo', fed: 'mkCatFed' };
+  async function pollNews(silent) {
+    const base = workerBase();
+    if (!base) { feed.error = 'noworker'; return; }
+    if (feed.loading) return;
+    feed.loading = true;
+    try {
+      const j = await (await fetch(base + '/news', { cache: 'no-store' })).json();
+      if (!j.ok) throw new Error(j.code || 'news');
+      const first = feed.known === null;
+      if (first) feed.known = new Set(LS.get('pb.market.knownNews', []));
+      const newOnes = j.items.filter(it => !feed.known.has(it.id));
+      newOnes.forEach(it => { feed.known.add(it.id); if (!first) feed.fresh.add(it.id); });
+      LS.set('pb.market.knownNews', [...feed.known].slice(-600));
+      feed.items = j.items; feed.feeds = j.feeds || []; feed.fetchedAt = Date.now(); feed.error = '';
+      if (!first || LS.get('pb.market.knownNews', []).length) {
+        const important = newOnes.filter(it => it.score >= (+mopts.minScore || 5) &&
+          (!it.time || Date.now() - Date.parse(it.time) < 60 * 60000));
+        if (!first) alertNews(important);
+      }
+    } catch { feed.error = 'fetch'; }
+    finally {
+      feed.loading = false;
+      if (!silent && current && current.tool === 'market') renderNewsBox();
+    }
+  }
+  function alertNews(list) {
+    if (!list.length) return;
+    if (mopts.notify && 'Notification' in window && Notification.permission === 'granted') {
+      list.slice(0, 3).forEach(it => {
+        try {
+          const n = new Notification('🔥 ' + it.title, { body: `${it.source}${it.time ? ' · ' + new Date(it.time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : ''}`, tag: it.id });
+          n.onclick = () => { window.open(it.link, '_blank'); n.close(); };
+        } catch { /* bỏ qua */ }
+      });
+    }
+    toast('🔥 ' + list[0].title);
+  }
+  function newsRows() {
+    const f = mopts.filter || 'all';
+    const list = feed.items.filter(it => f === 'all' ? true : f === 'hot' ? it.score >= 4 : it.cat === f).slice(0, 60);
+    if (!list.length) return `<p class="dl-note">${esc(t('mkNone'))}</p>`;
+    return list.map(it => {
+      const tm = it.time ? new Date(it.time) : null;
+      const hhmm = tm ? tm.toLocaleTimeString(settings.lang === 'en' ? 'en-GB' : 'vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+      const ago = tm ? agoText(tm.getTime()) : '';
+      return `<div class="nrow s${it.score}${feed.fresh.has(it.id) ? ' fresh' : ''}">
+        <span class="nscore" title="${esc(t('mkImportance'))} ${it.score}/5">${it.score >= 5 ? '🔴' : it.score >= 4 ? '🟠' : '·'}</span>
+        <span class="ntime" title="${esc(ago)}">${esc(hhmm)}</span>
+        <a class="ntitle" href="${esc(it.link)}" target="_blank" rel="noopener">${esc(it.title)}</a>
+        <span class="nmeta">${esc(it.source)}${(it.assets || []).length ? ' · ' + esc(it.assets.join(' ')) : ''}</span>
+      </div>`;
+    }).join('');
+  }
+  function renderNewsBox() {
+    const box = document.getElementById('newsBox');
+    if (!box) return;
+    if (feed.error === 'noworker') {
+      box.innerHTML = `<div class="key-warning soft">${esc(t('mkNeedWorker'))}<br><button type="button" class="btn btn-sm" data-open-settings>${esc(t('settings'))}</button></div>`;
+      return;
+    }
+    const f = mopts.filter || 'all';
+    const chips = [['all', t('vAll')], ['hot', '🔴 ' + t('mkHot')], ['crypto', t('mkTabCrypto')], ['fed', t('mkCatFed')], ['macro', t('mkTabMacro')], ['geo', t('mkTabGeo')]];
+    const okFeeds = feed.feeds.filter(x => x.ok).length;
+    box.innerHTML = `<div class="nhead">
+        <h3 class="mk-h"><span class="live"><i></i>LIVE</span> ${esc(t('mkFeed'))}</h3>
+        <span class="dl-note">${feed.fetchedAt ? esc(t('mkFeedStatus', { n: feed.items.length, ok: okFeeds, all: feed.feeds.length, ago: agoText(feed.fetchedAt) })) : esc(t('mkWorking'))}${feed.error === 'fetch' ? ' · ⚠ ' + esc(t('dlErr_NET')) : ''}</span>
+      </div>
+      <div class="vault-tags nchips">${chips.map(([k, l]) => `<button type="button" class="tag${f === k ? ' on' : ''}" data-nf="${k}">${esc(l)}</button>`).join('')}</div>
+      <div class="nlist">${newsRows()}</div>`;
+  }
+  // Vòng lặp tin: 60 giây/lần khi đang mở Bản tin hoặc đã bật thông báo
+  setInterval(() => {
+    if ((current && current.tool === 'market') || mopts.notify) pollNews();
+  }, 60000);
+
+  function renderMarket() {
+    if (!current || current.tool !== 'market') return;
+    const b = market.brief, d = b && b.data;
+    const tabs = [['crypto', 'mkTabCrypto'], ['macro', 'mkTabMacro'], ['geopolitics', 'mkTabGeo'], ['speeches', 'mkTabSpeech']];
+    const bias = d && d.bias;
+    const dir = bias && /^(long|short)$/.test(bias.direction) ? bias.direction : 'neutral';
+    const conf = bias ? Math.max(0, Math.min(100, +bias.confidence || 0)) : 0;
+    const tickers = SYMBOLS.map(s => {
+      const p = market.prices[s];
+      return `<div class="tick${p ? (p.p >= 0 ? ' up' : ' down') : ''}" id="px-${s}"><span class="lbl">${s}</span><span class="px">${p ? '$' + fmtPrice(p.c) : '—'}</span><span class="ch">${p ? (p.p >= 0 ? '+' : '') + p.p.toFixed(2) + '%' : ''}</span></div>`;
+    }).join('');
+
+    el.thread.innerHTML = `<div class="mk">
+      <div class="mk-ticker"><span class="live"><i></i>LIVE</span>${tickers}<div class="tick fng" id="fng">${fngHtml()}</div></div>
+
+      <div class="mk-bar">
+        <div class="mk-updated">${b ? `${esc(t('mkUpdated'))} <strong id="mkAge">${esc(agoText(b.time))}</strong>${b.mode === 'cheap' ? ` · ${esc(t('mkModeCheap'))}` : b.searches ? ` · ${esc(t('mkSearches', { n: b.searches }))}` : ''}` : esc(t('mkNever'))}</div>
+        <label class="mk-sel">${esc(t('mkAuto'))}
+          <select id="mkAuto">${[0, 15, 30, 60, 120, 240].map(m => `<option value="${m}" ${+mopts.auto === m ? 'selected' : ''}>${m ? t('mkEvery', { n: m >= 60 ? (m / 60) + 'h' : m + "'" }) : t('mkOff')}</option>`).join('')}</select>
+        </label>
+        <button type="button" class="btn btn-sm${mopts.notify ? ' on' : ''}" id="mkNotify">${mopts.notify ? '🔔' : '🔕'} ${esc(t('mkNotify'))}</button>
+        <button type="button" class="btn btn-sm" id="mkDeep" ${market.busy ? 'disabled' : ''} title="${esc(t('mkDeepHint'))}">🔎 ${esc(t('mkDeep'))}</button>
+        <button type="button" class="send-btn" id="mkRefresh" ${market.busy ? 'disabled' : ''} title="${esc(t('mkQuickHint'))}">${esc(market.busy ? t('mkWorking') : t('mkQuick'))}</button>
+      </div>
+      <section class="newsbox" id="newsBox"></section>
+
+      ${market.busy ? `<div class="mk-loading"><div class="scan"></div><p>${esc(t(market.mode === 'deep' ? 'mkLoading' : 'mkLoadingCheap'))}</p><small id="mkElapsed"></small></div>` : ''}
+      ${market.error ? `<div class="key-warning">${esc(market.error)}</div>` : ''}
+      ${!d && !market.busy ? `<div class="mk-empty"><p>${esc(t('mkEmpty'))}</p><p class="dl-note">${esc(t('mkCost'))}</p></div>` : ''}
+
+      ${d ? `
+      <section class="mk-hero">
+        <div class="bias ${dir}">
+          <span class="bias-k">${esc(t('mkBias'))} · ${esc(bias && bias.horizon || '')}</span>
+          <span class="bias-v">${dir.toUpperCase()}</span>
+          <div class="meter"><i style="width:${conf}%"></i></div>
+          <span class="bias-c">${esc(t('mkConfidence'))} ${conf}%</span>
+        </div>
+        <div class="mk-sum">
+          ${d.headline ? `<h3>${esc(d.headline)}</h3>` : ''}
+          <p>${esc(d.summary || '')}</p>
+          ${bias && bias.reason ? `<p class="dl-note">${esc(bias.reason)}</p>` : ''}
+        </div>
+      </section>
+
+      ${(d.breaking || []).length ? `<h3 class="mk-h">🔥 ${esc(t('mkBreaking'))}</h3><div class="news-grid">${d.breaking.map((it, i) => newsItem(it, i, 'breaking')).join('')}</div>` : ''}
+
+      <div class="mk-tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" data-mktab="${k}" aria-selected="${market.tab === k}">${esc(t(l))} <span>${(d[k] || []).length}</span></button>`).join('')}</div>
+      <div class="news-grid">${(d[market.tab] || []).map((it, i) => newsItem(it, i, market.tab)).join('') || `<p class="dl-note">${esc(t('mkNone'))}</p>`}</div>
+
+      <div class="mk-cols">
+        ${(d.scenarios || []).length ? `<section><h3 class="mk-h">🎯 ${esc(t('mkScenarios'))}</h3>${d.scenarios.map(s => {
+          const pr = Math.max(1, Math.min(99, +s.probability || 0));
+          return `<div class="scen"><div class="scen-top"><strong>${esc(s.title || '')}</strong><span class="pct">${pr}%</span></div>
+            <div class="meter"><i style="width:${pr}%"></i></div>
+            <p>${esc([s.horizon, s.impact].filter(Boolean).join(' · '))}</p>
+            ${s.trigger ? `<p class="dl-note">⚡ ${esc(s.trigger)}</p>` : ''}${s.basis ? `<p class="dl-note">📊 ${esc(s.basis)}</p>` : ''}</div>`;
+        }).join('')}</section>` : ''}
+        ${(d.calendar || []).length ? `<section><h3 class="mk-h">🗓 ${esc(t('mkCalendar'))}</h3><div class="table-wrap body"><table class="cal"><thead><tr><th>${esc(t('mkTime'))}</th><th>${esc(t('mkEvent'))}</th><th>★</th></tr></thead><tbody>${d.calendar.map(c => `<tr><td>${esc(c.time || '')}</td><td>${esc(c.event || '')}${c.note ? `<br><small class="dl-note">${esc(c.note)}</small>` : ''}</td><td>${'★'.repeat(Math.max(1, Math.min(5, +c.importance || 1)))}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+      </div>
+
+      ${(d.levels || []).length ? `<h3 class="mk-h">📐 ${esc(t('mkLevels'))}</h3><div class="table-wrap body"><table><thead><tr><th></th><th>${esc(t('mkSupport'))}</th><th>${esc(t('mkResistance'))}</th><th></th></tr></thead><tbody>${d.levels.map(l => `<tr><td><strong>${esc(l.asset || '')}</strong></td><td>${esc(l.support || '')}</td><td>${esc(l.resistance || '')}</td><td>${esc(l.note || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${(d.watch || []).length ? `<h3 class="mk-h">👀 ${esc(t('mkWatch'))}</h3><ul class="mk-watch">${d.watch.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+      ` : ''}
+      <p class="mk-disclaimer">${esc(t('mkDisclaimer'))}</p>
+    </div>`;
+
+    $('#mkRefresh').addEventListener('click', () => refreshMarket(workerBase() && feed.items.length ? 'cheap' : 'deep'));
+    $('#mkDeep').addEventListener('click', () => refreshMarket('deep'));
+    renderNewsBox();
+    if (!feed.fetchedAt || Date.now() - feed.fetchedAt > 55000) pollNews();
+    $('#mkAuto').addEventListener('change', e => { mopts.auto = +e.target.value; saveMopts(); toast(t('saved')); });
+    $('#mkNotify').addEventListener('click', async () => {
+      if (!mopts.notify && 'Notification' in window && Notification.permission !== 'granted') {
+        try { await Notification.requestPermission(); } catch { /* bỏ qua */ }
+      }
+      mopts.notify = !mopts.notify; saveMopts(); renderMarket();
+      toast(mopts.notify ? t('mkNotifyOn') : t('mkNotifyOff'));
+    });
+    startPrices();
+    if (!market.fng) loadFng();
+  }
+
+  el.thread.addEventListener('click', e => {
+    if (!current || current.tool !== 'market') return;
+    const nf = e.target.closest('[data-nf]');
+    if (nf) { mopts.filter = nf.dataset.nf; saveMopts(); renderNewsBox(); return; }
+    const tab = e.target.closest('[data-mktab]');
+    if (tab) { market.tab = tab.dataset.mktab; renderMarket(); return; }
+    const ask = e.target.closest('[data-mask]');
+    if (ask && market.brief) {
+      const [key, i] = ask.dataset.mask.split(':');
+      const it = (market.brief.data[key] || [])[+i];
+      if (!it) return;
+      const target = findAgent('market-analyst') ? 'market-analyst' : 'general';
+      selectAgent(target);
+      el.input.value = t('mkAskPrompt', { title: it.title, summary: it.summary || '', source: it.url || it.source || '' });
+      autoGrow(); el.input.focus();
+    }
+  });
+
+  function parseJsonLoose(text) {
+    const s = String(text || '').replace(/```json|```/g, '');
+    const a = s.indexOf('{'), z = s.lastIndexOf('}');
+    if (a < 0 || z <= a) return null;
+    try { return JSON.parse(s.slice(a, z + 1)); } catch { return null; }
+  }
+
+  async function refreshMarket(mode) {
+    mode = mode === 'deep' ? 'deep' : 'cheap';
+    if (mode === 'cheap' && !feed.items.length) {
+      if (workerBase()) await pollNews(true);
+      if (!feed.items.length) { market.error = t('mkNeedWorker'); renderMarket(); return; }
+    }
+    if (market.busy) return;
+    if (!settings.apiKey) { openSettings(t('needKey')); return; }
+    market.busy = true; market.error = ''; market.started = Date.now(); market.mode = mode;
+    renderMarket();
+    const now = new Date();
+    const px = SYMBOLS.filter(s => market.prices[s]).map(s => `${s} $${fmtPrice(market.prices[s].c)} (${market.prices[s].p.toFixed(2)}% 24h)`).join(', ');
+    const prev = market.brief ? (market.brief.data.breaking || []).map(x => x.title).slice(0, 8).join(' | ') : '';
+    const userMsg = `Thời điểm hiện tại: ${now.toISOString()} (giờ Việt Nam ${now.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}).
+Giá realtime (Binance): ${px || 'không có'}.
+Fear & Greed: ${market.fng ? market.fng.value + ' (' + market.fng.cls + ')' : 'không có'}.
+${prev ? `Tin nóng ở bản tin trước (${agoText(market.brief.time)}): ${prev}. Ưu tiên tin MỚI hơn những tin này, nhưng giữ lại tin cũ nếu vẫn còn quan trọng.` : ''}
+${mode === 'deep' ? 'Hãy tìm kiếm và tạo bản tin mới theo đúng cấu trúc JSON.' : 'DANH SÁCH TIN (mới nhất trước; [điểm] giờ VN | nguồn | nhóm | tiêu đề | url):\n' + feed.items.slice(0, 70).map(it => `[${it.score}] ${it.time ? new Date(it.time).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '?'} | ${it.source} | ${it.cat} | ${it.title} | ${it.link}`).join('\n') + '\n\nHãy tạo bản tin theo đúng cấu trúc JSON.'}`;
+    const sys = (mode === 'deep' ? MARKET_SYSTEM : CHEAP_SYSTEM) + (settings.lang === 'en' ? '\n\nWrite every text field in English.' : '\n\nViết mọi trường văn bản bằng tiếng Việt.');
+    const ma = findAgent('market-news');
+    const messages = [{ role: 'user', content: userMsg }];
+    let searches = 0, text = '';
+    try {
+      for (let round = 0; round < 4; round++) {
+        let res;
+        try {
+          res = await fetch(API_URL, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-api-key': settings.apiKey,
+              'anthropic-version': '2023-06-01',
+              'anthropic-dangerous-direct-browser-access': 'true'
+            },
+            body: JSON.stringify({
+              model: mode === 'deep' ? modelFor(ma) : HAIKU,
+              max_tokens: mode === 'deep' ? 12000 : 6000,
+              system: sys,
+              messages,
+              ...(mode === 'deep' ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 10 }] } : {})
+            })
+          });
+        } catch { throw new Error(t('netError')); }
+        if (!res.ok) {
+          const err = await res.json().catch(() => null);
+          const msg = err && err.error && err.error.message;
+          throw new Error(friendlyError(res.status, msg) + (/web.?search/i.test(msg || '') ? ' ' + t('mkWebOff') : ''));
+        }
+        const j = await res.json();
+        const content = j.content || [];
+        searches += content.filter(c => c.type === 'server_tool_use').length;
+        text += content.filter(c => c.type === 'text').map(c => c.text).join('');
+        if (j.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content }); continue; }
+        break;
+      }
+      const data = parseJsonLoose(text);
+      if (!data) throw new Error(t('mkParseErr'));
+      market.brief = { time: Date.now(), data, searches, mode };
+      LS.set(MK.brief, market.brief);
+      notifyBreaking(data);
+    } catch (e) {
+      market.error = e.message || t('eOther');
+    } finally {
+      market.busy = false;
+      renderMarket();
+    }
+  }
+
+  function notifyBreaking(data) {
+    const seen = new Set(LS.get(MK.seen, []));
+    const fresh = (data.breaking || []).filter(b => (+b.importance || 0) >= 4 && b.title && !seen.has(b.title));
+    (data.breaking || []).forEach(b => b.title && seen.add(b.title));
+    LS.set(MK.seen, [...seen].slice(-300));
+    if (!fresh.length || !mopts.notify) return;
+    if ('Notification' in window && Notification.permission === 'granted') {
+      fresh.slice(0, 3).forEach(b => {
+        try { new Notification('🔥 ' + b.title, { body: b.summary || '', tag: b.title }); } catch { /* bỏ qua */ }
+      });
+    }
+    if (!current || current.tool !== 'market') toast('🔥 ' + fresh[0].title);
+  }
+
+  // Đồng hồ: cập nhật "x phút trước", thời gian chờ và tự động làm mới
+  let mkTick = 0;
+  setInterval(() => {
+    mkTick++;
+    const age = document.getElementById('mkAge');
+    if (age && market.brief) age.textContent = agoText(market.brief.time);
+    const el2 = document.getElementById('mkElapsed');
+    if (el2 && market.busy) el2.textContent = Math.round((Date.now() - market.started) / 1000) + 's';
+    if (mkTick % 20 === 0 && +mopts.auto > 0 && settings.apiKey && !market.busy &&
+        (!market.brief || Date.now() - market.brief.time >= mopts.auto * 60000)) refreshMarket(workerBase() ? 'cheap' : 'deep');
+  }, 1000);
 
   /* ================= Cài đặt ================= */
   function connStates() {
@@ -908,7 +1974,7 @@
   });
 
   $('#exportAgents').addEventListener('click', () => {
-    const data = { version: 1, exportedAt: new Date().toISOString(), custom: store.custom, overrides: store.overrides, pinned: store.pinned, removed: store.removed };
+    const data = { version: 2, exportedAt: new Date().toISOString(), custom: store.custom, overrides: store.overrides, pinned: store.pinned, removed: store.removed, vault };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -921,14 +1987,25 @@
     if (!f) return;
     try {
       const data = JSON.parse(await f.text());
-      if (!Array.isArray(data.custom)) throw new Error();
+      if (!Array.isArray(data.custom) && !Array.isArray(data.vault)) throw new Error();
+      data.custom = data.custom || [];
+      if (Array.isArray(data.vault)) {
+        data.vault.forEach(v => {
+          if (!v || (!v.url && !v.note)) return;
+          const dup = vault.find(x => x.id === v.id || (v.url && x.url === v.url));
+          if (dup) Object.assign(dup, v, { id: dup.id });
+          else vault.push({ created: Date.now(), ...v, id: v.id || 'v' + Math.random().toString(36).slice(2, 9) });
+        });
+        saveVault();
+        if (current && current.tool === 'vault') renderVault();
+      }
       data.custom.forEach(a => {
         if (a && a.id && a.name) { store.custom = store.custom.filter(x => x.id !== a.id); store.custom.push(a); }
       });
       if (data.overrides && typeof data.overrides === 'object') Object.assign(store.overrides, data.overrides);
       if (Array.isArray(data.pinned)) store.pinned = [...new Set(store.pinned.concat(data.pinned))];
       saveStore(); renderList();
-      toast(t('imported', { n: data.custom.length }));
+      toast(t('imported', { n: data.custom.length }) + (Array.isArray(data.vault) ? ' · ' + t('vImported', { n: data.vault.length }) : ''));
     } catch { toast(t('badJson')); }
   });
   $('#wipeAll').addEventListener('click', () => {
@@ -948,6 +2025,7 @@
     $('#fColor').value = agent && /^#[0-9a-f]{6}$/i.test(agent.color || '') ? agent.color : '#3550E8';
     $('#fDesc').value = agent ? (loc(agent, 'description') || '') : '';
     $('#fModel').value = agent ? (agent.model || '') : '';
+    $('#fProvider').value = agent && agent.provider === 'free' ? 'free' : '';
     $('#fSystem').value = agent ? (agent.system || '') : '';
     $('#fStarters').value = agent ? (loc(agent, 'starters') || []).map(s => s.replace(/\n/g, ' ').trim()).join('\n') : '';
     const groups = [...new Set(GROUPS.map(g => loc(g, 'name')).concat(store.custom.map(a => a.group)).filter(Boolean))];
@@ -974,7 +2052,9 @@
       model: $('#fModel').value.trim(),
       system: $('#fSystem').value,
       starters: $('#fStarters').value.split('\n').map(s => s.trim()).filter(Boolean),
-      mcp: [...document.querySelectorAll('#fConn input:checked')].map(i => i.value)
+      mcp: [...document.querySelectorAll('#fConn input:checked')].map(i => i.value),
+      provider: $('#fProvider').value,
+      speak: editingId ? !!(findAgent(editingId) || {}).speak : false
     };
     let id = editingId;
     if (!id) {
@@ -983,7 +2063,7 @@
     } else if (defaultIds.has(id)) {
       store.overrides[id] = data;
     } else {
-      store.custom = store.custom.map(a => a.id === id ? { id, ...data } : a);
+      store.custom = store.custom.map(a => a.id === id ? { ...a, id, ...data } : a);
     }
     saveStore();
     toast(editingId ? t('aSaved') : t('aCreated'));
@@ -1032,6 +2112,6 @@
     el.thread.innerHTML = `<div class="welcome"><h2>${esc(t('noAgents'))}</h2><p>${esc(t('noAgentsHint'))}</p></div>`;
   } else {
     selectAgent(first);
-    if (!settings.apiKey && !isTool(current)) setTimeout(() => openSettings(t('welcomeKey')), 300);
+    if (!settings.apiKey && !isTool(current) && current.provider !== 'free') setTimeout(() => openSettings(t('welcomeKey')), 300);
   }
 })();
