@@ -1201,18 +1201,24 @@
   const studio = {
     video: null, src: '', name: '', raf: 0, exporting: false, progress: 0, out: null, outName: '', error: '', busy: '',
     logo: null,
-    cfg: Object.assign({ aspect: '9:16', preset: 'cinema', b: 96, c: 112, s: 108, h: 0, sepia: 12, gray: 0, zoom: 6, speed: 1, vignette: true, text: '', textPos: 'top', logoPos: 'br', logoOpacity: 85 }, LS.get(STUDIO_KEY, {}))
+    cfg: Object.assign({ aspect: '9:16', preset: 'cinema', b: 96, c: 112, s: 108, h: 0, sepia: 12, gray: 0, zoom: 6, speed: 1, vignette: true, text: '', textPos: 'top', logoPos: 'br', logoOpacity: 85, fit: 'cover', panX: 0, panY: 0, scale: 100, rotate: 0 }, LS.get(STUDIO_KEY, {})),
+    trim: { start: 0, end: 0 },
+    muted: true, prevT: 0, manualSeek: false
   };
   const saveStudio = () => LS.set(STUDIO_KEY, studio.cfg);
 
   function studioSize(vw, vh) {
     const a = studio.cfg.aspect;
+    if (studio.cfg.rotate % 180) [vw, vh] = [vh, vw];
     if (a === '9:16') return vh >= 1000 || vw >= 1000 ? [1080, 1920] : [720, 1280];
     if (a === '1:1') return vw >= 1000 ? [1080, 1080] : [720, 720];
     if (a === '16:9') return vw >= 1000 ? [1920, 1080] : [1280, 720];
     const k = Math.min(1, 1920 / Math.max(vw, vh));
     return [Math.round(vw * k / 2) * 2, Math.round(vh * k / 2) * 2];
   }
+  const trimEnd = v => (studio.trim.end > studio.trim.start ? studio.trim.end : (v && v.duration) || 0);
+  const fmtT = sec => { sec = Math.max(0, sec || 0); const m = Math.floor(sec / 60); return m + ':' + (sec - m * 60).toFixed(1).padStart(4, '0'); };
+  let blurCanvas = null;
 
   function wrapText(ctx, text, maxW) {
     const words = text.split(/\s+/), lines = []; let cur = '';
@@ -1225,13 +1231,38 @@
     const c = studio.cfg;
     const vw = v.videoWidth, vh = v.videoHeight;
     if (!vw) return;
+    const rot = ((c.rotate % 360) + 360) % 360;
+    const ew = rot % 180 ? vh : vw, eh = rot % 180 ? vw : vh;     // kích thước sau khi xoay
+    const kb = 1 + (c.zoom / 100) * Math.min(1, Math.max(0, progress));
+    const user = (c.scale || 100) / 100;
+    const coverS = Math.max(W / ew, H / eh), fitS = Math.min(W / ew, H / eh);
+    const sc = (c.fit === 'fit' ? fitS : coverS) * user * kb;
+    const sw = ew * sc, sh = eh * sc;                                // kích thước trên khung hình
+    const ox = (W - sw) / 2, oy = (H - sh) / 2;                      // > 0: còn chỗ trống; < 0: tràn
+    const offX = (c.panX / 100) * Math.abs(ox), offY = (c.panY / 100) * Math.abs(oy);
+    const filter = `brightness(${c.b}%) contrast(${c.c}%) saturate(${c.s}%) hue-rotate(${c.h}deg) sepia(${c.sepia}%) grayscale(${c.gray}%)`;
+    const drawRot = (target, cx, cy, s2) => {
+      target.save();
+      target.translate(cx, cy);
+      target.rotate(rot * Math.PI / 180);
+      target.drawImage(v, -vw * s2 / 2, -vh * s2 / 2, vw * s2, vh * s2);
+      target.restore();
+    };
     ctx.save();
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-    ctx.filter = `brightness(${c.b}%) contrast(${c.c}%) saturate(${c.s}%) hue-rotate(${c.h}deg) sepia(${c.sepia}%) grayscale(${c.gray}%)`;
-    const z = 1 + (c.zoom / 100) * Math.min(1, Math.max(0, progress));
-    const scale = Math.max(W / vw, H / vh) * z;
-    const dw = vw * scale, dh = vh * scale;
-    ctx.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    if (c.fit === 'fit') {
+      // Nền mờ: vẽ nhỏ rồi phóng to (nhẹ hơn nhiều so với filter blur)
+      const bw = Math.max(16, Math.round(W / 16)), bh = Math.max(16, Math.round(H / 16));
+      if (!blurCanvas) blurCanvas = document.createElement('canvas');
+      if (blurCanvas.width !== bw || blurCanvas.height !== bh) { blurCanvas.width = bw; blurCanvas.height = bh; }
+      const bctx = blurCanvas.getContext('2d');
+      drawRot(bctx, bw / 2, bh / 2, Math.max(bw / ew, bh / eh) * 1.1);
+      ctx.filter = filter + ' brightness(55%)';
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(blurCanvas, 0, 0, W, H);
+    }
+    ctx.filter = filter;
+    drawRot(ctx, W / 2 - (ox < 0 ? offX : -offX), H / 2 - (oy < 0 ? offY : -offY), sc);
     ctx.filter = 'none';
     if (c.vignette) {
       const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
@@ -1268,7 +1299,19 @@
     if (!cv || !studio.video || studio.exporting) return;
     const v = studio.video, [W, H] = studioSize(v.videoWidth, v.videoHeight);
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-    studioDraw(cv.getContext('2d'), W, H, v, v.duration ? v.currentTime / v.duration : 0);
+    const st = studio.trim.start, en = trimEnd(v);
+    // Lặp trong đoạn đã cắt khi video TỰ chạy qua điểm cuối; không giành lại khi người dùng tự tua
+    if (!v.paused && !studio.manualSeek) {
+      const cur = v.currentTime;
+      const crossedEnd = studio.prevT < en - 0.03 && cur >= en - 0.03;
+      const wrapped = cur < studio.prevT - 0.5;
+      if (crossedEnd || wrapped) v.currentTime = st;
+    }
+    studio.manualSeek = false; studio.prevT = v.currentTime;
+    studioDraw(cv.getContext('2d'), W, H, v, en > st ? (v.currentTime - st) / (en - st) : 0);
+    const ph = document.getElementById('stPlayhead'); if (ph && v.duration) ph.style.left = (v.currentTime / v.duration * 100) + '%';
+    const tl = document.getElementById('stNow'); if (tl) tl.textContent = fmtT(v.currentTime);
+    const sk = document.getElementById('stSeek'); if (sk && document.activeElement !== sk) sk.value = v.currentTime;
     studio.raf = requestAnimationFrame(previewLoop);
   }
 
@@ -1278,9 +1321,11 @@
     if (studio.out) URL.revokeObjectURL(studio.out.url);
     studio.out = null;
     const v = document.createElement('video');
-    v.src = url; v.muted = true; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+    v.src = url; v.muted = studio.muted; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+    v.addEventListener('play', syncPlayBtn); v.addEventListener('pause', syncPlayBtn);
     studio.video = v; studio.src = url; studio.name = name || 'video'; studio.error = '';
-    v.addEventListener('loadedmetadata', () => { renderStudio(); v.playbackRate = studio.cfg.speed; v.play().catch(() => {}); previewLoop(); }, { once: true });
+    studio.trim = { start: 0, end: 0 };
+    v.addEventListener('loadedmetadata', () => { studio.trim = { start: 0, end: v.duration || 0 }; studio.prevT = 0; renderStudio(); v.playbackRate = studio.cfg.speed; v.play().catch(() => { v.muted = studio.muted = true; v.play().catch(() => {}); syncMuteBtn(); }); previewLoop(); }, { once: true });
     v.addEventListener('error', () => { studio.error = t('stLoadErr'); studio.video = null; renderStudio(); }, { once: true });
   }
 
@@ -1312,7 +1357,151 @@
     return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   }
 
+  /* ---- Xuất video bằng WebCodecs: mã hoá từng khung, máy chậm thì chờ chứ không bỏ khung ---- */
+  let muxerLoading = null;
+  function loadMuxer() {
+    if (window.Mp4Muxer) return Promise.resolve();
+    if (!muxerLoading) {
+      muxerLoading = new Promise((res, rej) => {
+        const sc = document.createElement('script');
+        sc.src = 'assets/vendor/mp4-muxer.js';
+        sc.onload = res;
+        sc.onerror = () => { muxerLoading = null; rej(new Error('muxer')); };
+        document.head.appendChild(sc);
+      });
+    }
+    return muxerLoading;
+  }
+  async function pickVideoCodec(W, H) {
+    if (!('VideoEncoder' in window)) return null;
+    const bitrate = W * H >= 1920 * 1080 ? 8e6 : 5e6;
+    const cands = [['avc1.640028', 'avc'], ['avc1.4d0028', 'avc'], ['avc1.42e028', 'avc'], ['vp09.00.40.08', 'vp9']];
+    for (const [codec, mux] of cands) {
+      for (const hw of ['prefer-hardware', 'no-preference']) {
+        const cfg = { codec, width: W, height: H, bitrate, framerate: 30, hardwareAcceleration: hw };
+        if (mux === 'avc') cfg.avc = { format: 'avc' };
+        try { const r = await VideoEncoder.isConfigSupported(cfg); if (r.supported) return { cfg: r.config || cfg, mux }; } catch { /* thử cấu hình khác */ }
+      }
+    }
+    return null;
+  }
+  async function pickAudioCodec() {
+    if (!('AudioEncoder' in window)) return null;
+    for (const [codec, mux] of [['mp4a.40.2', 'aac'], ['opus', 'opus']]) {
+      const cfg = { codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 160000 };
+      try { const r = await AudioEncoder.isConfigSupported(cfg); if (r.supported) return { cfg: r.config || cfg, mux }; } catch { /* thử codec khác */ }
+    }
+    return null;
+  }
+  async function renderAudio(st, en, speed) {
+    try {
+      const ab = await (await fetch(studio.src)).arrayBuffer();
+      const dctx = new (window.AudioContext || window.webkitAudioContext)();
+      const buf = await dctx.decodeAudioData(ab);
+      dctx.close();
+      const outDur = (en - st) / speed;
+      const oac = new OfflineAudioContext(2, Math.max(1, Math.ceil(outDur * 48000)), 48000);
+      const node = oac.createBufferSource();
+      node.buffer = buf; node.playbackRate.value = speed; node.connect(oac.destination);
+      node.start(0, st, en - st);
+      return await oac.startRendering();
+    } catch { return null; }   // video không có tiếng
+  }
+
+  async function exportWebCodecs() {
+    const v = studio.video;
+    if (!v || typeof v.requestVideoFrameCallback !== 'function') return false;
+    const [W, H] = studioSize(v.videoWidth, v.videoHeight);
+    const vc = await pickVideoCodec(W, H);
+    if (!vc) return false;
+    try { await loadMuxer(); } catch { return false; }
+
+    const st = studio.trim.start, en = trimEnd(v), speed = studio.cfg.speed || 1;
+    stopStudio();
+    studio.exporting = true; studio.progress = 0; studio.error = '';
+    if (studio.out) { URL.revokeObjectURL(studio.out.url); studio.out = null; }
+    renderStudio();
+    const setBar = p => { studio.progress = p; const bar = document.getElementById('stBar'); if (bar) bar.style.width = (p * 100).toFixed(1) + '%'; };
+
+    const ac = await pickAudioCodec();
+    const audioBuf = ac ? await renderAudio(st, en, speed) : null;
+    const muxer = new Mp4Muxer.Muxer({
+      target: new Mp4Muxer.ArrayBufferTarget(),
+      video: { codec: vc.mux, width: W, height: H, frameRate: 30 },
+      ...(audioBuf ? { audio: { codec: ac.mux, numberOfChannels: 2, sampleRate: 48000 } } : {}),
+      fastStart: 'in-memory',
+      firstTimestampBehavior: 'offset'
+    });
+    let failure = null;
+    const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: e => { failure = e; } });
+    venc.configure(vc.cfg);
+
+    if (audioBuf) {
+      const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: e => { failure = e; } });
+      aenc.configure(ac.cfg);
+      const ch0 = audioBuf.getChannelData(0), ch1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : ch0;
+      const len = audioBuf.length, step = 4800;
+      for (let i = 0; i < len && !failure; i += step) {
+        const n = Math.min(step, len - i), data = new Float32Array(n * 2);
+        data.set(ch0.subarray(i, i + n), 0); data.set(ch1.subarray(i, i + n), n);
+        const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / 48000 * 1e6), data });
+        aenc.encode(ad); ad.close();
+      }
+      await aenc.flush(); aenc.close();
+    }
+
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    v.pause(); v.loop = false; v.muted = true; v.playbackRate = 1;
+    v.currentTime = st;
+    await new Promise(r => { if (!v.seeking) r(); else v.addEventListener('seeked', r, { once: true }); });
+    // Đi từng khung: tua tới đúng thời điểm, đợi khung hiện ra, vẽ, mã hoá. Luôn đủ 30 khung/giây.
+    const FPS = 30, total = Math.max(1, Math.round((en - st) / speed * FPS));
+    const waitFrame = () => new Promise(r => {
+      let done = false;
+      const ok = () => { if (!done) { done = true; r(); } };
+      v.requestVideoFrameCallback(() => ok());
+      v.addEventListener('seeked', () => setTimeout(ok, 0), { once: true });
+      setTimeout(ok, 800);
+    });
+    let count = 0;
+    for (let i = 0; i < total; i++) {
+      if (!studio.exporting || failure) break;
+      const t = Math.min(en - 0.001, st + i * speed / FPS);
+      if (Math.abs(v.currentTime - t) > 0.0005) { const w = waitFrame(); v.currentTime = t; await w; }
+      studioDraw(ctx, W, H, v, en > st ? (t - st) / (en - st) : 0);
+      const vf = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      venc.encode(vf, { keyFrame: i % 60 === 0 });
+      vf.close(); count++;
+      while (venc.encodeQueueSize > 4 && !failure) await new Promise(r => setTimeout(r, 5));
+      if (i % 3 === 0) setBar((i + 1) / total);
+    }
+    setBar(1);
+
+    const cancelled = !studio.exporting;
+    try {
+      if (!cancelled && !failure) { await venc.flush(); muxer.finalize(); }
+    } catch (e) { failure = e; }
+    try { venc.close(); } catch { /* bỏ qua */ }
+    studio.exporting = false;
+    if (failure) studio.error = t('stEncodeErr') + ' ' + (failure.message || failure);
+    else if (!cancelled && count) {
+      const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
+      studio.out = { url: URL.createObjectURL(blob), size: blob.size, ext: 'mp4', frames: count, codec: vc.mux };
+      studio.outName = `${studio.name.replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'video'}_edit.mp4`;
+    }
+    v.loop = true; v.muted = studio.muted; v.currentTime = st; studio.manualSeek = true;
+    renderStudio();
+    return true;
+  }
+
   async function exportStudio() {
+    if (!studio.video || studio.exporting) return;
+    if (await exportWebCodecs()) return;
+    return exportRecorder();
+  }
+
+  async function exportRecorder() {
     const v = studio.video;
     if (!v || studio.exporting) return;
     const mime = pickMime();
@@ -1322,26 +1511,32 @@
     const [W, H] = studioSize(v.videoWidth, v.videoHeight);
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d');
-    const stream = cv.captureStream(30);
+    // captureStream(0) + requestFrame(): mỗi lần vẽ xong mới đẩy đúng 1 khung hình, không phụ thuộc trình duyệt tự chụp
+    let stream = cv.captureStream(0);
+    let vtrack = stream.getVideoTracks()[0];
+    if (!vtrack || typeof vtrack.requestFrame !== 'function') { stream = cv.captureStream(30); vtrack = null; }
     if (!studio.audio) {
       try {
         const actx = new (window.AudioContext || window.webkitAudioContext)();
         const srcNode = actx.createMediaElementSource(v);
         const dest = actx.createMediaStreamDestination();
-        srcNode.connect(dest);
-        studio.audio = { actx, dest, video: v };
+        const monitor = actx.createGain();             // đường ra loa cho phần xem trước
+        srcNode.connect(dest); srcNode.connect(monitor); monitor.connect(actx.destination);
+        studio.audio = { actx, dest, monitor, video: v };
       } catch { /* không có tiếng: xuất video câm */ }
     }
     if (studio.audio && studio.audio.video === v) {
       try { await studio.audio.actx.resume(); } catch { /* bỏ qua */ }
+      studio.audio.monitor.gain.value = 0;   // không phát ra loa trong lúc xuất
       studio.audio.dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
     }
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: W * H >= 1920 * 1080 ? 8e6 : 5e6, audioBitsPerSecond: 160000 });
     const chunks = [];
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     const done = new Promise(r => { rec.onstop = r; });
+    const st = studio.trim.start, en = trimEnd(v);
     v.pause(); v.loop = false; v.muted = false; v.playbackRate = studio.cfg.speed;
-    v.currentTime = 0;
+    v.currentTime = st;
     await new Promise(r => { if (!v.seeking) r(); else v.addEventListener('seeked', r, { once: true }); });
     let ended = false;
     const onEnd = () => { ended = true; };
@@ -1349,18 +1544,30 @@
     rec.start(500);
     try { await v.play(); } catch { ended = true; }
     await new Promise(resolve => {
-      const tick = () => {
-        studioDraw(ctx, W, H, v, v.duration ? v.currentTime / v.duration : 0);
-        studio.progress = v.duration ? v.currentTime / v.duration : 0;
+      const useVfc = typeof v.requestVideoFrameCallback === 'function';
+      let lastT = -1, done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      const draw = () => {
+        if (v.currentTime >= en - 0.02) ended = true;
+        if (v.currentTime !== lastT) {
+          lastT = v.currentTime;
+          studioDraw(ctx, W, H, v, en > st ? (v.currentTime - st) / (en - st) : 0);
+          if (vtrack) vtrack.requestFrame();
+        }
+        studio.progress = en > st ? Math.min(1, (v.currentTime - st) / (en - st)) : 0;
         const bar = document.getElementById('stBar'); if (bar) bar.style.width = (studio.progress * 100).toFixed(1) + '%';
-        if (ended || !studio.exporting) { resolve(); return; }
-        requestAnimationFrame(tick);
+        if (ended || !studio.exporting) { finish(); return false; }
+        return true;
       };
-      tick();
+      // Vẽ theo từng khung hình của video (chính xác hơn), kèm vòng dự phòng phòng khi callback bị bỏ lỡ
+      if (useVfc) { const onVf = () => { if (draw()) v.requestVideoFrameCallback(onVf); }; v.requestVideoFrameCallback(onVf); }
+      const backup = setInterval(() => { if (!draw()) clearInterval(backup); }, 1000 / 30);
+      v.addEventListener('ended', () => { ended = true; draw(); }, { once: true });
     });
     v.removeEventListener('ended', onEnd);
     rec.stop(); await done;
-    v.pause(); v.muted = true; v.loop = true;
+    v.pause(); v.muted = studio.muted; v.loop = true;
+    if (studio.audio && studio.audio.monitor) studio.audio.monitor.gain.value = 1;
     const cancelled = !studio.exporting;
     studio.exporting = false;
     if (!cancelled && chunks.length) {
@@ -1372,6 +1579,76 @@
     }
     renderStudio();
     v.play().catch(() => {});
+  }
+
+  function syncPlayBtn() { const b = document.getElementById('stPlayBtn'); if (b && studio.video) b.textContent = studio.video.paused ? '▶' : '❚❚'; }
+  function syncMuteBtn() { const b = document.getElementById('stMuteBtn'); if (b) { b.textContent = studio.muted ? '🔇' : '🔊'; b.classList.toggle('on', !studio.muted); } }
+  function seekTo(time) {
+    const v = studio.video; if (!v || !v.duration || studio.exporting) return;
+    studio.manualSeek = true;
+    v.currentTime = Math.max(0, Math.min(v.duration - 0.05, time));
+  }
+  function togglePlay() { const v = studio.video; if (!v || studio.exporting) return; if (v.paused) v.play().catch(() => {}); else v.pause(); }
+  function toggleMute() {
+    const v = studio.video; if (!v) return;
+    studio.muted = !studio.muted; v.muted = studio.muted;
+    if (studio.audio) { try { studio.audio.actx.resume(); } catch { /* bỏ qua */ } }
+    syncMuteBtn();
+  }
+
+  function timelineHtml(v) {
+    const d = v.duration || 0;
+    if (!d || !isFinite(d)) return '';
+    const st = studio.trim.start, en = trimEnd(v);
+    return `<div class="st-timeline">
+      <div class="st-tl-top">
+        <div class="st-transport">
+          <button type="button" class="icon-btn st-tbtn" data-st-skip="-5" title="${esc(t('stBack5'))}">⏪</button>
+          <button type="button" class="icon-btn st-tbtn" data-st-skip="-1" title="${esc(t('stBack1'))}">−1s</button>
+          <button type="button" class="icon-btn st-play" id="stPlayBtn" data-st-play title="${esc(t('stPlayPause'))}">${v.paused ? '▶' : '❚❚'}</button>
+          <button type="button" class="icon-btn st-tbtn" data-st-skip="1" title="${esc(t('stFwd1'))}">+1s</button>
+          <button type="button" class="icon-btn st-tbtn" data-st-skip="5" title="${esc(t('stFwd5'))}">⏩</button>
+          <button type="button" class="icon-btn st-tbtn st-mute${studio.muted ? '' : ' on'}" id="stMuteBtn" data-st-mute title="${esc(t('stMute'))}">${studio.muted ? '🔇' : '🔊'}</button>
+        </div>
+        <span class="st-now"><b id="stNow">${fmtT(v.currentTime)}</b> / ${fmtT(d)}</span>
+        <span class="st-sel">${esc(t('stSelected'))}: <b id="stSelLen">${fmtT(en - st)}</b></span>
+      </div>
+      <div class="st-track">
+        <div class="st-range-sel" id="stSel" style="left:${st / d * 100}%;width:${(en - st) / d * 100}%"></div>
+        <div class="st-playhead" id="stPlayhead" style="left:${v.currentTime / d * 100}%"></div>
+        <input type="range" id="stSeek" class="st-seek" min="0" max="${d}" step="0.05" value="${v.currentTime}" aria-label="${esc(t('stSeek'))}">
+      </div>
+      <div class="st-trim">
+        <label>${esc(t('stStart'))} <b id="stStartLbl">${fmtT(st)}</b><input type="range" data-st-trim="start" min="0" max="${d}" step="0.05" value="${st}"></label>
+        <label>${esc(t('stEnd'))} <b id="stEndLbl">${fmtT(en)}</b><input type="range" data-st-trim="end" min="0" max="${d}" step="0.05" value="${en}"></label>
+      </div>
+      <div class="st-row">
+        <button type="button" class="btn btn-sm" data-st-mark="start">⟦ ${esc(t('stMarkStart'))}</button>
+        <button type="button" class="btn btn-sm" data-st-mark="end">${esc(t('stMarkEnd'))} ⟧</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-st-mark="reset">${esc(t('stTrimReset'))}</button>
+      </div>
+      <p class="dl-note st-keys">${esc(t('stKeys'))}</p>
+    </div>`;
+  }
+  function updateTrimUi() {
+    const v = studio.video; if (!v || !v.duration) return;
+    const d = v.duration, st = studio.trim.start, en = trimEnd(v);
+    const sel = document.getElementById('stSel'); if (sel) { sel.style.left = st / d * 100 + '%'; sel.style.width = (en - st) / d * 100 + '%'; }
+    const a = document.getElementById('stStartLbl'); if (a) a.textContent = fmtT(st);
+    const b = document.getElementById('stEndLbl'); if (b) b.textContent = fmtT(en);
+    const l = document.getElementById('stSelLen'); if (l) l.textContent = fmtT(en - st);
+    document.querySelectorAll('[data-st-trim]').forEach(inp => { if (document.activeElement !== inp) inp.value = inp.dataset.stTrim === 'start' ? st : en; });
+    const n = document.getElementById('stExpNote'); if (n) n.textContent = t('stExportNote', { sec: Math.ceil((en - st) / studio.cfg.speed) });
+  }
+  function setTrim(which, val) {
+    const v = studio.video; if (!v || !v.duration) return;
+    const d = v.duration, minLen = 0.3;
+    val = Math.max(0, Math.min(d, +val));
+    if (which === 'start') studio.trim.start = Math.min(val, trimEnd(v) - minLen);
+    else studio.trim.end = Math.max(val, studio.trim.start + minLen);
+    studio.trim.start = Math.max(0, studio.trim.start);
+    studio.trim.end = Math.min(d, studio.trim.end);
+    updateTrimUi();
   }
 
   function renderStudio() {
@@ -1391,12 +1668,28 @@
       ${studio.busy ? `<div class="mk-loading"><div class="scan"></div><p>${esc(studio.busy)}</p></div>` : ''}
       ${studio.error ? `<div class="key-warning">${esc(studio.error)}</div>` : ''}
       ${v ? `<div class="st-main">
+        <div class="st-col">
         <div class="st-stage"><canvas id="stCanvas"></canvas>
           ${studio.exporting ? `<div class="st-progress"><div class="meter"><i id="stBar" style="width:${(studio.progress * 100).toFixed(1)}%"></i></div><p>${esc(t('stExporting'))}</p><button type="button" class="btn btn-sm" id="stCancel">${esc(t('cancel'))}</button></div>` : ''}
+        </div>
+        ${timelineHtml(v)}
         </div>
         <div class="st-panel">
           <div class="st-group"><h4>${esc(t('stFrame'))}</h4>
             <div class="vault-tags">${[['9:16', '9:16 TikTok/Shorts'], ['1:1', '1:1'], ['16:9', '16:9 YouTube'], ['keep', t('stKeep')]].map(([k, l]) => `<button type="button" class="tag${c.aspect === k ? ' on' : ''}" data-st-aspect="${k}">${esc(l)}</button>`).join('')}</div>
+          </div>
+          <div class="st-group"><h4>${esc(t('stAlign'))}</h4>
+            <div class="vault-tags">
+              <button type="button" class="tag${c.fit !== 'fit' ? ' on' : ''}" data-st-fit="cover" title="${esc(t('stFillHint'))}">${esc(t('stFill'))}</button>
+              <button type="button" class="tag${c.fit === 'fit' ? ' on' : ''}" data-st-fit="fit" title="${esc(t('stFitHint'))}">${esc(t('stFit'))}</button>
+            </div>
+            ${range('panX', t('stPanX'), -100, 100)}${range('panY', t('stPanY'), -100, 100)}${range('scale', t('stScale'), 50, 250)}
+            <div class="st-row">
+              <button type="button" class="btn btn-sm" data-st-rot="-90" title="${esc(t('stRotL'))}">↺ 90°</button>
+              <button type="button" class="btn btn-sm" data-st-rot="90" title="${esc(t('stRotR'))}">↻ 90°</button>
+              <span class="dl-note">${esc(t('stRotNow', { d: ((c.rotate % 360) + 360) % 360 }))}</span>
+              <button type="button" class="btn btn-sm btn-ghost" data-st-center>${esc(t('stCenter'))}</button>
+            </div>
           </div>
           <div class="st-group"><h4>${esc(t('stColor'))}</h4>
             <div class="vault-tags">${Object.keys(STUDIO_PRESETS).map(k => `<button type="button" class="tag${c.preset === k ? ' on' : ''}" data-st-preset="${k}">${esc(t('stP_' + k))}</button>`).join('')}</div>
@@ -1417,7 +1710,7 @@
           </div>
           <div class="st-export">
             <button type="button" class="send-btn" id="stExport" ${studio.exporting ? 'disabled' : ''}>🎬 ${esc(t('stExport'))}</button>
-            <p class="dl-note">${esc(t('stExportNote', { sec: v.duration ? Math.ceil(v.duration / c.speed) : '?' }))}</p>
+            <p class="dl-note" id="stExpNote">${esc(t('stExportNote', { sec: v.duration ? Math.ceil((trimEnd(v) - studio.trim.start) / c.speed) : '?' }))}</p>
             ${studio.out ? `<a class="dl-btn primary" href="${studio.out.url}" download="${esc(studio.outName)}">⬇ ${esc(studio.outName)} <small>${fmtSize(studio.out.size)}</small></a>${studio.out.ext === 'webm' ? `<p class="dl-note">${esc(t('stWebm'))}</p>` : ''}` : ''}
           </div>
         </div>
@@ -1450,7 +1743,10 @@
       const lab = document.getElementById('stv-' + r.dataset.st); if (lab) lab.textContent = r.value;
       saveStudio(); return;
     }
-    if (e.target.matches('[data-st-text]')) { studio.cfg.text = e.target.value; saveStudio(); }
+    if (e.target.matches('[data-st-text]')) { studio.cfg.text = e.target.value; saveStudio(); return; }
+    const tr = e.target.closest('[data-st-trim]');
+    if (tr) { setTrim(tr.dataset.stTrim, tr.value); seekTo(tr.dataset.stTrim === 'start' ? studio.trim.start : Math.max(studio.trim.start, studio.trim.end - 0.5)); return; }
+    if (e.target.id === 'stSeek') seekTo(+e.target.value);
   });
   el.thread.addEventListener('change', e => {
     if (!current || current.tool !== 'studio') return;
@@ -1463,8 +1759,38 @@
     if (!current || current.tool !== 'studio') return;
     const a = e.target.closest('[data-st-aspect]');
     if (a) { studio.cfg.aspect = a.dataset.stAspect; saveStudio(); renderStudio(); return; }
+    const fit = e.target.closest('[data-st-fit]');
+    if (fit) { studio.cfg.fit = fit.dataset.stFit; saveStudio(); renderStudio(); return; }
+    const rt = e.target.closest('[data-st-rot]');
+    if (rt) { studio.cfg.rotate = (((studio.cfg.rotate || 0) + +rt.dataset.stRot) % 360 + 360) % 360; saveStudio(); renderStudio(); return; }
+    if (e.target.closest('[data-st-center]')) { Object.assign(studio.cfg, { panX: 0, panY: 0, scale: 100 }); saveStudio(); renderStudio(); return; }
+    if (e.target.closest('[data-st-play]')) { togglePlay(); return; }
+    const sk = e.target.closest('[data-st-skip]');
+    if (sk && studio.video) { seekTo(studio.video.currentTime + +sk.dataset.stSkip); return; }
+    if (e.target.closest('[data-st-mute]')) { toggleMute(); return; }
+    const mk = e.target.closest('[data-st-mark]');
+    if (mk && studio.video) {
+      const v = studio.video;
+      if (mk.dataset.stMark === 'reset') { studio.trim = { start: 0, end: v.duration }; studio.manualSeek = true; updateTrimUi(); }
+      else setTrim(mk.dataset.stMark, v.currentTime);
+      return;
+    }
     const p = e.target.closest('[data-st-preset]');
     if (p) { Object.assign(studio.cfg, STUDIO_PRESETS[p.dataset.stPreset], { preset: p.dataset.stPreset }); saveStudio(); renderStudio(); }
+  });
+
+  document.addEventListener('keydown', e => {
+    if (!current || current.tool !== 'studio' || !studio.video || studio.exporting) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.closest('input:not([type=range]), textarea, select, [contenteditable]')) return;
+    if (document.querySelector('dialog[open]')) return;
+    const v = studio.video, k = e.key.toLowerCase();
+    if (k === ' ' || k === 'k') { e.preventDefault(); togglePlay(); }
+    else if (k === 'arrowleft' || k === 'j') { e.preventDefault(); seekTo(v.currentTime - (e.shiftKey || k === 'j' ? 5 : 1)); }
+    else if (k === 'arrowright' || k === 'l') { e.preventDefault(); seekTo(v.currentTime + (e.shiftKey || k === 'l' ? 5 : 1)); }
+    else if (k === 'm') { e.preventDefault(); toggleMute(); }
+    else if (k === 'i') { e.preventDefault(); setTrim('start', v.currentTime); }
+    else if (k === 'o') { e.preventDefault(); setTrim('end', v.currentTime); }
   });
 
   /* ================= Agent công cụ: Sổ tay của tôi ================= */

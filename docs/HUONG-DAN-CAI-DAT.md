@@ -10,7 +10,7 @@ Tài liệu này hướng dẫn từng bước, theo thứ tự. **Phần 1 là 
 | 3. Telegram | Báo tin thị trường quan trọng về điện thoại | 10 phút | Miễn phí |
 | 4. Jira | Agent QC đọc / tạo ticket | 5 phút | Miễn phí |
 | 5. Higgsfield | Tạo ảnh / video thật | 5 phút | Theo credit Higgsfield |
-| 6. YouTube | Tải video YouTube trên máy tính | 10 phút | Miễn phí, cần Node.js + Git |
+| 6. YouTube | Tải video YouTube trên máy tính | 10 phút | Miễn phí, cần Node.js 24 + Git |
 
 > Giao diện Cloudflare thỉnh thoảng đổi tên nút. Nếu không thấy đúng chữ trong hướng dẫn, tìm nút có ý nghĩa tương tự.
 
@@ -176,7 +176,7 @@ YouTube chặn tải từ máy chủ đám mây, nên website gọi thẳng **co
 
 **Cài một lần**
 
-1. Cài **Node.js** bản LTS: https://nodejs.org → tải bản *Windows Installer (.msi)* → Next đến hết.
+1. Cài **Node.js 24** (không dùng bản mới hơn, cobalt chưa hỗ trợ): https://nodejs.org/dist/latest-v24.x/ → tải file `node-v24.x.x-x64.msi` → Next đến hết. Node.js 22 cũng được.
 2. Cài **Git**: https://git-scm.com/download/win → Next đến hết.
 3. Tải file [`tools/start-cobalt.bat`](../tools/start-cobalt.bat) trong repo (nút *Download raw file*), để ở Desktop cho tiện.
 

@@ -13,7 +13,7 @@ Website: **https://dinhtanphuc.github.io/web-profile-phucboo/**
 | Sáng tạo nội dung | Prompt Video, Prompt Ảnh, Kịch bản video ngắn | Chỉ cần API key Claude |
 | | Higgsfield Studio | Tạo ảnh / video thật, cần kết nối Higgsfield |
 | | Dựng video CapCut | Lên timeline, hướng dẫn CapCut, tải file phụ đề .srt |
-| | Biên tập video nhanh | Đổi khung, chỉnh màu, zoom, tốc độ, chữ, logo, xuất MP4 ngay trong trình duyệt, miễn phí |
+| | Biên tập video nhanh | Cắt đoạn, căn chỉnh (dịch, phóng, xoay, vừa khung nền mờ), đổi khung, chỉnh màu, chữ, logo, xuất MP4 đủ khung hình ngay trong trình duyệt, miễn phí |
 | | Tải video FB / TikTok / YouTube | Cần Worker (YouTube cần thêm cobalt) |
 | Công việc | QC Test Case, Viết Bug Report, Trợ lý Jira | Đọc / tạo ticket khi có kết nối Jira |
 | | Kiểm thử API, Viết test tự động, Dữ liệu test & SQL, Test plan & báo cáo, Phân tích log & lỗi | Bộ công cụ QC hằng ngày |
@@ -181,3 +181,7 @@ Link nhanh: `?agent=english-tutor`, `?lang=en`.
 - Không dán API key, token, mật khẩu vào file trong repo.
 - Không nhập key trên máy dùng chung. Xoá: Cài đặt → “Xoá toàn bộ dữ liệu”.
 - Lỡ lộ key: thu hồi ngay trên trang của dịch vụ (Anthropic Console, Atlassian, Higgsfield Console) và tạo key mới.
+
+## Thư viện bên thứ ba
+
+- `assets/vendor/mp4-muxer.js`: mp4-muxer 5.2.1 (MIT, © Vanilagy), dùng để đóng gói file MP4 khi xuất video. Giấy phép: `assets/vendor/mp4-muxer.LICENSE`.
