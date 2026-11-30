@@ -161,14 +161,11 @@ Chạy bằng model mở **Gemma 4** trên Cloudflare Workers AI. Gói miễn ph
 
 ## 10. Tải YouTube (qua cobalt)
 
-YouTube chặn tải tự động từ máy chủ đám mây rất gắt, nên Worker không tự lấy được. Website dùng **cobalt** (mã nguồn mở, https://github.com/imputnet/cobalt). Bản công khai `api.cobalt.tools` không cho dự án khác dùng, nên bạn cần **chạy một instance cobalt riêng**:
+**Cách đơn giản (khuyên dùng):** chạy cobalt ngay trên máy tính bằng `tools/start-cobalt.bat`, không cần Docker. Xem [hướng dẫn Phần 6](docs/HUONG-DAN-CAI-DAT.md).
 
-1. Cần một máy chạy Docker 24/7: VPS (ví dụ gói miễn phí Oracle Cloud) hoặc máy ở nhà + Cloudflare Tunnel để có địa chỉ HTTPS công khai.
-2. Cài cobalt theo hướng dẫn chính thức: `docs/run-an-instance.md` trong repo cobalt. Nên bật API key để người lạ không dùng ké.
-3. Nếu YouTube chặn IP máy chủ (lỗi `error.api.youtube.login` hoặc tương tự), cấu hình cookies theo tài liệu cobalt.
-4. Worker → Settings → Variables: thêm `COBALT_API_URL` (ví dụ `https://cobalt.ten-ban.com`) và, nếu bật key, `COBALT_API_KEY` (Secret) → **Deploy**.
+**Cách máy chủ 24/7 (nâng cao):** chạy cobalt bằng Docker trên VPS (theo `docs/run-an-instance.md` của https://github.com/imputnet/cobalt, nên bật API key), rồi thêm cho Worker biến `COBALT_API_URL` và `COBALT_API_KEY` (Secret). Lưu ý YouTube hay chặn IP máy chủ, có thể cần cấu hình cookies theo tài liệu cobalt.
 
-Sau đó dán link YouTube (video thường, Shorts, youtu.be) vào agent Tải video. Chọn chất lượng 720p – 4K – Max ở ô **YouTube**, nhận nút tải video và MP3. Link tải do cobalt tạo chỉ sống vài phút, nên bấm tải ngay.
+Website ưu tiên cobalt trên máy (`http://localhost:9000`, đổi được trong Cài đặt), không có mới dùng qua Worker.
 
 Lưu ý: điều khoản của YouTube không cho phép tải video ngoài tính năng YouTube cung cấp. Nên dùng cho video của chính bạn hoặc video được phép dùng lại.
 

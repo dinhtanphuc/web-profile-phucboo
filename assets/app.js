@@ -1066,9 +1066,62 @@
         <h3 class="dl-title">${esc(r.title || r.link)}</h3>
         <div class="dl-actions">${buttons}</div>
         ${r.platform === 'facebook' ? `<p class="dl-sub">${esc(t('fbNoLogo'))}</p>` : ''}
-        ${api ? '' : `<p class="dl-sub">${esc(t('dlOpenHint'))}</p>`}
+        ${api || items.every(it => it.direct) ? '' : `<p class="dl-sub">${esc(t('dlOpenHint'))}</p>`}
       </div>
     </article>`;
+  }
+
+  /* ---- YouTube: gọi thẳng cobalt chạy trên máy (http://localhost:9000) ---- */
+  const cobaltBase = () => (settings.cobaltLocal || 'http://localhost:9000').trim().replace(/\/+$/, '');
+  async function cobaltLocalCall(body) {
+    let res;
+    try {
+      res = await fetch(cobaltBase() + '/', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined
+      });
+    } catch { throw Object.assign(new Error(), { code: 'YT_LOCAL_OFF' }); }
+    const j = await res.json().catch(() => null);
+    if (!j) throw Object.assign(new Error(), { code: 'YT_LOCAL_OFF' });
+    if (j.status === 'error') throw Object.assign(new Error(), { code: 'YT_FAIL', detail: (j.error && j.error.code) || 'error' });
+    if (j.status === 'tunnel' || j.status === 'redirect') return j;
+    if (j.status === 'picker' && j.picker && j.picker[0]) return { url: j.picker[0].url };
+    throw Object.assign(new Error(), { code: 'YT_FAIL', detail: 'status: ' + j.status });
+  }
+  async function resolveYouTubeLocal(link) {
+    const q = LS.get('pb.dl.q', '1080');
+    const video = await cobaltLocalCall({ url: link, videoQuality: q, downloadMode: 'auto', youtubeVideoCodec: 'h264', filenameStyle: 'basic' });
+    const audio = await cobaltLocalCall({ url: link, downloadMode: 'audio', audioFormat: 'mp3', audioBitrate: '128', filenameStyle: 'basic' }).catch(() => null);
+    const id = (link.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/) || [])[1] || '';
+    let meta = {};
+    try { meta = await (await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(link))).json(); } catch { /* không có tiêu đề cũng được */ }
+    const items = [{ kind: 'video_hd', label: q === 'max' ? 'max' : q + 'p', url: video.url, ext: 'mp4', direct: true }];
+    if (audio) items.push({ kind: 'audio', url: audio.url, ext: 'mp3', direct: true });
+    return {
+      platform: 'youtube', id,
+      title: meta.title || (video.filename || '').replace(/\.[^.]+$/, ''),
+      author: meta.author_name || '',
+      cover: id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null,
+      duration: null, items
+    };
+  }
+  // Một chỗ quyết định lấy video bằng cách nào, dùng chung cho Tải video và Biên tập video
+  async function resolveAny(link) {
+    const platform = detectPlatform(link);
+    if (!platform) throw Object.assign(new Error(), { code: 'UNSUPPORTED' });
+    if (platform === 'youtube') {
+      try { return await resolveYouTubeLocal(link); }
+      catch (e) {
+        if (e.code !== 'YT_LOCAL_OFF' || !dlApi()) throw e;
+        try { return await resolveViaApi(link); }
+        catch (e2) { throw e2.code === 'YT_NO_BACKEND' ? e : e2; }
+      }
+    }
+    if (dlApi()) return resolveViaApi(link);
+    if (platform === 'tiktok') return resolveTikTokDirect(link);
+    throw Object.assign(new Error(), { code: 'NEED_API' });
   }
 
   async function resolveViaApi(link) {
@@ -1122,11 +1175,7 @@
     for (const r of batch) {
       const platform = detectPlatform(r.link);
       try {
-        if (!platform) throw Object.assign(new Error(), { code: 'UNSUPPORTED' });
-        let data;
-        if (dlApi()) data = await resolveViaApi(r.link);
-        else if (platform === 'tiktok') data = await resolveTikTokDirect(r.link);
-        else throw Object.assign(new Error(), { code: 'NEED_API' });
+        const data = await resolveAny(r.link);
         Object.assign(r, data, { loading: false });
       } catch (e) {
         Object.assign(r, { loading: false, error: e.code || 'FAILED', detail: e.detail || '' });
@@ -1238,10 +1287,10 @@
   async function loadFromLink(link) {
     const platform = detectPlatform(link);
     if (!platform) { studio.error = t('dlErr_UNSUPPORTED'); renderStudio(); return; }
-    if (!workerBase()) { studio.error = t('stNeedWorker'); renderStudio(); return; }
+    if (!workerBase() && platform !== 'youtube') { studio.error = t('stNeedWorker'); renderStudio(); return; }
     studio.busy = t('stFetching'); studio.error = ''; renderStudio();
     try {
-      const data = await resolveViaApi(link);
+      const data = await resolveAny(link);
       const items = data.items || [];
       const it = items.find(x => x.kind === 'video') || items.find(x => x.kind === 'video_hd');
       if (!it) throw Object.assign(new Error(), { code: 'FAILED' });
@@ -1942,6 +1991,7 @@ ${mode === 'deep' ? 'Hãy tìm kiếm và tạo bản tin mới theo đúng cấ
     $('#model').value = settings.model;
     $('#maxTokens').value = settings.maxTokens;
     $('#dlApi').value = settings.dlApi || '';
+    $('#cobaltLocal').value = settings.cobaltLocal || '';
     $('#dlApi').placeholder = APP_CONFIG.downloaderApi || 'https://….workers.dev';
     $('#jiraEmail').value = settings.conn.jira.email || '';
     $('#jiraToken').value = settings.conn.jira.token || '';
@@ -1964,6 +2014,7 @@ ${mode === 'deep' ? 'Hãy tìm kiếm và tạo bản tin mới theo đúng cấ
     settings.model = $('#model').value.trim() || DEFAULT_SETTINGS.model;
     settings.maxTokens = Math.max(256, Math.min(64000, parseInt($('#maxTokens').value, 10) || DEFAULT_SETTINGS.maxTokens));
     settings.dlApi = $('#dlApi').value.trim();
+    settings.cobaltLocal = $('#cobaltLocal').value.trim();
     settings.conn = {
       jira: { email: $('#jiraEmail').value.trim(), token: $('#jiraToken').value.trim(), url: $('#jiraUrl').value.trim() },
       higgsfield: { token: $('#hfToken').value.trim(), url: $('#hfUrl').value.trim() }

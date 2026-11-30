@@ -10,7 +10,7 @@ Tài liệu này hướng dẫn từng bước, theo thứ tự. **Phần 1 là 
 | 3. Telegram | Báo tin thị trường quan trọng về điện thoại | 10 phút | Miễn phí |
 | 4. Jira | Agent QC đọc / tạo ticket | 5 phút | Miễn phí |
 | 5. Higgsfield | Tạo ảnh / video thật | 5 phút | Theo credit Higgsfield |
-| 6. YouTube | Tải video YouTube | 30+ phút | Cần máy chạy Docker |
+| 6. YouTube | Tải video YouTube trên máy tính | 10 phút | Miễn phí, cần Node.js + Git |
 
 > Giao diện Cloudflare thỉnh thoảng đổi tên nút. Nếu không thấy đúng chữ trong hướng dẫn, tìm nút có ý nghĩa tương tự.
 
@@ -170,14 +170,33 @@ Video tốn credit theo giây. Kết quả trên Higgsfield chỉ giữ 7 ngày,
 
 ---
 
-## Phần 6 — YouTube (nâng cao)
+## Phần 6 — Tải YouTube (chạy cobalt trên máy tính, không cần Docker)
 
-Cần một máy chạy **Docker 24/7** để chạy cobalt. Xem README mục 10. Sau khi có cobalt, thêm vào Worker:
+YouTube chặn tải từ máy chủ đám mây, nên website gọi thẳng **cobalt** (công cụ tải mã nguồn mở) chạy ngay trên máy tính của bạn. Không cần Docker, không cần Cloudflare Tunnel. Dùng IP mạng nhà nên ít bị YouTube chặn.
 
-- Text `COBALT_API_URL` = địa chỉ cobalt của bạn
-- Secret `COBALT_API_KEY` (nếu cobalt bật API key)
+**Cài một lần**
 
-→ **Deploy**.
+1. Cài **Node.js** bản LTS: https://nodejs.org → tải bản *Windows Installer (.msi)* → Next đến hết.
+2. Cài **Git**: https://git-scm.com/download/win → Next đến hết.
+3. Tải file [`tools/start-cobalt.bat`](../tools/start-cobalt.bat) trong repo (nút *Download raw file*), để ở Desktop cho tiện.
+
+**Mỗi lần muốn tải YouTube**
+
+1. Nhấp đúp `start-cobalt.bat`. Lần đầu mất 1–3 phút để tải cobalt và cài thư viện; từ lần sau vài giây.
+2. Đợi cửa sổ hiện chữ **cobalt API** và `url: http://localhost:9000/`. **Giữ cửa sổ mở.**
+3. Mở website → agent **Tải video FB / TikTok / YouTube** → dán link YouTube → chọn chất lượng → **Lấy video**.
+4. Lần đầu Chrome có thể hỏi cho phép trang *truy cập thiết bị trong mạng cục bộ* → bấm **Cho phép**.
+5. Tải xong, đóng cửa sổ cobalt là tắt.
+
+**Lưu ý**
+
+- Chỉ tải được trên **chính máy đang chạy cobalt**. Điện thoại hay máy khác không dùng được cách này.
+- cobalt chỉ nghe trên máy bạn (127.0.0.1), máy khác trong mạng không gọi vào được.
+- Muốn cập nhật cobalt khi YouTube đổi hệ thống: xoá thư mục `%USERPROFILE%\cobalt` rồi chạy lại file `.bat`.
+- Gặp lỗi `error.api.youtube.login` hoặc tương tự: YouTube đòi đăng nhập với video đó (video giới hạn tuổi, riêng tư, hoặc tạm chặn). Thử video khác hoặc thử lại sau.
+- Điều khoản của YouTube không cho phép tải video ngoài tính năng YouTube cung cấp. Dùng cho video của chính bạn hoặc video được phép dùng lại. Video của chính bạn còn tải được chính thức trong YouTube Studio → Nội dung → ⋮ → Tải xuống.
+
+**Nâng cao (máy chủ chạy 24/7):** nếu sau này có VPS chạy Docker, xem README mục 10 để Worker dùng cobalt trên VPS (thêm biến `COBALT_API_URL`, `COBALT_API_KEY`). Website ưu tiên cobalt trên máy, không có mới dùng qua Worker.
 
 ---
 
