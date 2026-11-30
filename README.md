@@ -13,7 +13,8 @@ Website: **https://dinhtanphuc.github.io/web-profile-phucboo/**
 | Sáng tạo nội dung | Prompt Video, Prompt Ảnh, Kịch bản video ngắn | Chỉ cần API key Claude |
 | | Higgsfield Studio | Tạo ảnh / video thật, cần kết nối Higgsfield |
 | | Dựng video CapCut | Lên timeline, hướng dẫn CapCut, tải file phụ đề .srt |
-| | Tải video FB / TikTok | Cần Worker |
+| | Biên tập video nhanh | Đổi khung, chỉnh màu, zoom, tốc độ, chữ, logo, xuất MP4 ngay trong trình duyệt, miễn phí |
+| | Tải video FB / TikTok / YouTube | Cần Worker (YouTube cần thêm cobalt) |
 | Công việc | QC Test Case, Viết Bug Report, Trợ lý Jira | Đọc / tạo ticket khi có kết nối Jira |
 | | Kiểm thử API, Viết test tự động, Dữ liệu test & SQL, Test plan & báo cáo, Phân tích log & lỗi | Bộ công cụ QC hằng ngày |
 | | Dịch & Viết lại | |
