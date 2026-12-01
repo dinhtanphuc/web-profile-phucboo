@@ -38,6 +38,26 @@ git clone --depth 1 https://github.com/imputnet/cobalt "%DIR%"
 if errorlevel 1 goto CLONE_FAIL
 :HAVE_SRC
 
+rem --- Tu cap nhat cobalt moi lan chay: YouTube doi cach chan lien tuc, ban cu de bi loi file 0 B ---
+echo Dang kiem tra ban cap nhat cobalt...
+set "OLDHEAD="
+set "NEWHEAD="
+for /f %%h in ('git -C "%DIR%" rev-parse HEAD 2^>nul') do set "OLDHEAD=%%h"
+git -C "%DIR%" fetch --depth 1 origin >nul 2>nul
+if errorlevel 1 goto UPDATE_SKIP
+git -C "%DIR%" reset --hard FETCH_HEAD >nul 2>nul
+for /f %%h in ('git -C "%DIR%" rev-parse HEAD 2^>nul') do set "NEWHEAD=%%h"
+if "%OLDHEAD%"=="%NEWHEAD%" goto UPDATE_SAME
+echo Da cap nhat cobalt len ban moi nhat, se cai lai thu vien.
+del /q "%DIR%\api\.installed-node*" >nul 2>nul
+goto UPDATE_DONE
+:UPDATE_SAME
+echo cobalt dang la ban moi nhat.
+goto UPDATE_DONE
+:UPDATE_SKIP
+echo Khong kiem tra duoc ban moi - mat mang? Van chay ban dang co.
+:UPDATE_DONE
+
 cd /d "%DIR%\api"
 rem --- Cai thu vien (cai lai neu lan truoc loi hoac vua doi phien ban Node.js) ---
 if exist ".installed-node%NODEV%" goto INSTALLED

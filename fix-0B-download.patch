@@ -1,0 +1,209 @@
+From 1cbe95fb4420ff721f46e7ce388351e61918f2a5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 04:52:27 +0000
+Subject: [PATCH] Downloader: detect empty (0 B) / expired cobalt files instead
+ of saving them; auto-update cobalt in start-cobalt.bat
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01F7FXxSFbDPkeHg58m8qDcx
+---
+ assets/app.js          | 73 ++++++++++++++++++++++++++++++++++++++++--
+ assets/i18n.js         | 12 +++++++
+ assets/style.css       |  1 +
+ tools/start-cobalt.bat | 20 ++++++++++++
+ 4 files changed, 103 insertions(+), 3 deletions(-)
+
+diff --git a/assets/app.js b/assets/app.js
+index f4044c4..b457bdc 100644
+--- a/assets/app.js
++++ b/assets/app.js
+@@ -1019,6 +1019,14 @@
+     $('#dlQ').addEventListener('change', e => LS.set('pb.dl.q', e.target.value));
+     const clr = $('#dlClear');
+     if (clr) clr.addEventListener('click', () => { dl.results = []; renderTool(); });
++    $('#dlResults').addEventListener('click', e => {
++      const a = e.target.closest('[data-direct]');
++      if (!a) return;
++      e.preventDefault();
++      const [uid, i] = a.dataset.direct.split(':');
++      const r = dl.results.find(x => x.uid === uid);
++      if (r) saveDirect(r, +i);
++    });
+     if (matchMedia('(min-width: 861px)').matches && !dl.busy) inp.focus();
+   }
+ 
+@@ -1039,6 +1047,7 @@
+   }
+ 
+   function resultHtml(r) {
++    if (!r.uid) r.uid = Math.random().toString(36).slice(2, 10);
+     if (r.loading) {
+       return `<article class="dl-card loading"><div class="dl-body"><p class="dl-link">${esc(r.link)}</p><p class="thinking">${esc(t('dlWorking'))}</p></div></article>`;
+     }
+@@ -1055,7 +1064,10 @@
+         : t('k_' + it.kind);
+       const size = fmtSize(it.size);
+       const cls = i === firstPrimary ? 'dl-btn primary' : 'dl-btn';
+-      const attrs = api && !it.direct ? '' : 'target="_blank" rel="noopener noreferrer"';
++      if (it.direct) {   // link cobalt: trang tự tải để kiểm tra file rỗng / link hết hạn trước khi lưu
++        return `<a class="${cls}" href="${esc(it.url)}" data-direct="${r.uid}:${i}">${it.busy ? '⏳ ' + esc(it.busy) : '⬇ ' + esc(label)}${!it.busy && size ? ` <small>${esc(size)}</small>` : ''}</a>`;
++      }
++      const attrs = api ? '' : 'target="_blank" rel="noopener noreferrer"';
+       return `<a class="${cls}" href="${esc(itemHref(r, it))}" ${attrs}>⬇ ${esc(label)}${size ? ` <small>${esc(size)}</small>` : ''}</a>`;
+     }).join('');
+     const meta = [{ tiktok: 'TikTok', facebook: 'Facebook', youtube: 'YouTube' }[r.platform] || r.platform, r.author ? t('by', { a: r.author }) : '', r.duration ? r.duration + 's' : ''].filter(Boolean).join(' · ');
+@@ -1065,12 +1077,67 @@
+         <p class="dl-meta">${esc(meta)}</p>
+         <h3 class="dl-title">${esc(r.title || r.link)}</h3>
+         <div class="dl-actions">${buttons}</div>
++        ${r.dlMsg ? `<p class="dl-sub dl-warn">${esc(t('dlErr_' + r.dlMsg))}</p>` : ''}
+         ${r.platform === 'facebook' ? `<p class="dl-sub">${esc(t('fbNoLogo'))}</p>` : ''}
+         ${api || items.every(it => it.direct) ? '' : `<p class="dl-sub">${esc(t('dlOpenHint'))}</p>`}
+       </div>
+     </article>`;
+   }
+ 
++  /* ---- Tải file từ link cobalt: đếm dung lượng, báo lỗi nếu rỗng / hết hạn thay vì lưu file 0 B ---- */
++  function refreshDirectBtn(r, i) {
++    const a = document.querySelector(`[data-direct="${r.uid}:${i}"]`);
++    const it = r.items[i];
++    if (a && it.busy) a.textContent = '⏳ ' + it.busy;
++  }
++  async function saveDirect(r, i) {
++    const it = r.items[i];
++    if (!it || it.busy) return;
++    r.dlMsg = '';
++    it.busy = t('dlFetching');
++    if (isTool(current)) renderTool();
++    try {
++      let res;
++      try { res = await fetch(it.url); } catch { throw 'DL_NET'; }
++      if (!res.ok) throw (res.status === 404 || res.status === 410) ? 'DL_EXPIRED' : 'DL_HTTP';
++      const total = +res.headers.get('Content-Length') || +res.headers.get('Estimated-Content-Length') || 0;
++      const chunks = [];
++      let got = 0;
++      if (res.body && res.body.getReader) {
++        const reader = res.body.getReader();
++        for (;;) {
++          let part;
++          try { part = await reader.read(); } catch { throw got ? 'DL_NET' : 'DL_EMPTY'; }
++          if (part.done) break;
++          chunks.push(part.value);
++          got += part.value.length;
++          it.busy = fmtSize(got) + (total ? ' / ' + fmtSize(total) : '');
++          refreshDirectBtn(r, i);
++        }
++      } else {
++        const b = await res.blob();
++        chunks.push(b);
++        got = b.size;
++      }
++      if (!got) throw 'DL_EMPTY';
++      const blob = new Blob(chunks, { type: it.ext === 'mp3' ? 'audio/mpeg' : 'video/mp4' });
++      const href = URL.createObjectURL(blob);
++      const a = document.createElement('a');
++      a.href = href;
++      a.download = (it.filename || fileName(r, it)).replace(/[\\/:*?"<>|]+/g, '_');
++      document.body.appendChild(a);
++      a.click();
++      a.remove();
++      setTimeout(() => URL.revokeObjectURL(href), 60000);
++      it.size = got;
++      toast(t('dlSaved', { s: fmtSize(got) }));
++    } catch (e) {
++      r.dlMsg = typeof e === 'string' ? e : 'DL_NET';
++    }
++    it.busy = '';
++    if (isTool(current)) renderTool();
++  }
++
+   /* ---- YouTube: gọi thẳng cobalt chạy trên máy (http://localhost:9000) ---- */
+   const cobaltBase = () => (settings.cobaltLocal || 'http://localhost:9000').trim().replace(/\/+$/, '');
+   async function cobaltLocalCall(body) {
+@@ -1097,8 +1164,8 @@
+     const id = (link.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/) || [])[1] || '';
+     let meta = {};
+     try { meta = await (await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(link))).json(); } catch { /* không có tiêu đề cũng được */ }
+-    const items = [{ kind: 'video_hd', label: q === 'max' ? 'max' : q + 'p', url: video.url, ext: 'mp4', direct: true }];
+-    if (audio) items.push({ kind: 'audio', url: audio.url, ext: 'mp3', direct: true });
++    const items = [{ kind: 'video_hd', label: q === 'max' ? 'max' : q + 'p', url: video.url, ext: 'mp4', direct: true, filename: video.filename || '' }];
++    if (audio) items.push({ kind: 'audio', url: audio.url, ext: 'mp3', direct: true, filename: audio.filename || '' });
+     return {
+       platform: 'youtube', id,
+       title: meta.title || (video.filename || '').replace(/\.[^.]+$/, ''),
+diff --git a/assets/i18n.js b/assets/i18n.js
+index 5d5f6d9..59d2d13 100644
+--- a/assets/i18n.js
++++ b/assets/i18n.js
+@@ -127,6 +127,12 @@ window.I18N = {
+     dlOpenHint: 'Chưa có máy chủ nên link sẽ mở ở tab mới. Bấm ⋮ trên video → Tải xuống để lưu.',
+     dlErr_UNSUPPORTED: 'Link không phải TikTok, Facebook hoặc YouTube.',
+     dlErr_YT_NO_BACKEND: 'Chưa có cobalt để tải YouTube. Trên máy tính: nhấp đúp file tools/start-cobalt.bat (xem hướng dẫn Phần 6), giữ cửa sổ mở rồi bấm Lấy video lại.',
++    dlFetching: 'Đang tải…',
++    dlSaved: 'Đã lưu file ({s}).',
++    dlErr_DL_EMPTY: 'cobalt trả về file rỗng (0 B): YouTube đang chặn cobalt. Đóng cửa sổ start-cobalt rồi mở lại (file sẽ tự cập nhật cobalt lên bản mới nhất), sau đó bấm Lấy video lại. Vẫn lỗi thì thử đổi mạng (ví dụ 4G) hoặc tắt VPN.',
++    dlErr_DL_EXPIRED: 'Link tải đã hết hạn (cobalt chỉ giữ link vài phút). Bấm Lấy video lại rồi tải ngay.',
++    dlErr_DL_HTTP: 'cobalt báo lỗi khi tải file. Xem cửa sổ start-cobalt để biết chi tiết, rồi bấm Lấy video lại.',
++    dlErr_DL_NET: 'Mất kết nối tới cobalt khi đang tải. Kiểm tra cửa sổ start-cobalt còn mở không, rồi thử lại.',
+     dlErr_YT_FAIL: 'cobalt không lấy được video YouTube này (video riêng tư, giới hạn tuổi, livestream, hoặc YouTube đang chặn máy chủ cobalt). Mã lỗi:',
+     k_yt_video: 'Video {q}',
+     dlQualityHint: 'Chất lượng video YouTube',
+@@ -476,6 +482,12 @@ window.I18N = {
+     dlOpenHint: 'Without a server the link opens in a new tab. Use ⋮ on the video → Download to save it.',
+     dlErr_UNSUPPORTED: 'That link isn’t a TikTok, Facebook or YouTube link.',
+     dlErr_YT_NO_BACKEND: 'No cobalt available for YouTube. On your computer, double-click tools/start-cobalt.bat (see guide part 6), keep the window open, then click Get video again.',
++    dlFetching: 'Downloading…',
++    dlSaved: 'File saved ({s}).',
++    dlErr_DL_EMPTY: 'cobalt returned an empty file (0 B): YouTube is blocking cobalt. Close the start-cobalt window and open it again (it updates cobalt to the latest version), then click Get video again. If it still fails, try another network (e.g. mobile data) or turn off your VPN.',
++    dlErr_DL_EXPIRED: 'The download link expired (cobalt keeps links for a few minutes). Click Get video again and download right away.',
++    dlErr_DL_HTTP: 'cobalt reported an error while downloading. Check the start-cobalt window for details, then click Get video again.',
++    dlErr_DL_NET: 'Lost the connection to cobalt while downloading. Check that the start-cobalt window is still open, then try again.',
+     dlErr_YT_FAIL: 'cobalt couldn’t fetch this YouTube video (private, age-restricted, live, or YouTube is blocking the cobalt server). Error code:',
+     k_yt_video: 'Video {q}',
+     dlQualityHint: 'YouTube video quality',
+diff --git a/assets/style.css b/assets/style.css
+index 96f4a59..ac813b8 100644
+--- a/assets/style.css
++++ b/assets/style.css
+@@ -648,6 +648,7 @@ a { color: var(--primary); }
+ .dl-btn.primary { background: var(--agent); border-color: var(--agent); color: #0A0C12; font-weight: 600; }
+ .dl-btn small { font-size: 12px; opacity: .75; font-weight: 400; }
+ .dl-sub { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
++.dl-sub.dl-warn { color: var(--danger); }
+ .dl-clear { margin-top: 12px; }
+ 
+ /* ---------- Điện thoại ---------- */
+diff --git a/tools/start-cobalt.bat b/tools/start-cobalt.bat
+index 7cf1558..57bfe4b 100644
+--- a/tools/start-cobalt.bat
++++ b/tools/start-cobalt.bat
+@@ -38,6 +38,26 @@ git clone --depth 1 https://github.com/imputnet/cobalt "%DIR%"
+ if errorlevel 1 goto CLONE_FAIL
+ :HAVE_SRC
+ 
++rem --- Tu cap nhat cobalt moi lan chay: YouTube doi cach chan lien tuc, ban cu de bi loi file 0 B ---
++echo Dang kiem tra ban cap nhat cobalt...
++set "OLDHEAD="
++set "NEWHEAD="
++for /f %%h in ('git -C "%DIR%" rev-parse HEAD 2^>nul') do set "OLDHEAD=%%h"
++git -C "%DIR%" fetch --depth 1 origin >nul 2>nul
++if errorlevel 1 goto UPDATE_SKIP
++git -C "%DIR%" reset --hard FETCH_HEAD >nul 2>nul
++for /f %%h in ('git -C "%DIR%" rev-parse HEAD 2^>nul') do set "NEWHEAD=%%h"
++if "%OLDHEAD%"=="%NEWHEAD%" goto UPDATE_SAME
++echo Da cap nhat cobalt len ban moi nhat, se cai lai thu vien.
++del /q "%DIR%\api\.installed-node*" >nul 2>nul
++goto UPDATE_DONE
++:UPDATE_SAME
++echo cobalt dang la ban moi nhat.
++goto UPDATE_DONE
++:UPDATE_SKIP
++echo Khong kiem tra duoc ban moi - mat mang? Van chay ban dang co.
++:UPDATE_DONE
++
+ cd /d "%DIR%\api"
+ rem --- Cai thu vien (cai lai neu lan truoc loi hoac vua doi phien ban Node.js) ---
+ if exist ".installed-node%NODEV%" goto INSTALLED
+-- 
+2.43.0
+

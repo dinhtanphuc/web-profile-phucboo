@@ -621,5 +621,5 @@ window.DEFAULT_PINNED = ["vault", "market-news", "video-prompt", "qc-testcase", 
  * downloaderApi: link Cloudflare Worker (tải video + cầu nối MCP), xem README.
  */
 window.APP_CONFIG = {
-  downloaderApi: "https://phucboo-video.dinhtanphuc47.workers.dev"
+  downloaderApi: ""
 };

@@ -1019,6 +1019,14 @@
     $('#dlQ').addEventListener('change', e => LS.set('pb.dl.q', e.target.value));
     const clr = $('#dlClear');
     if (clr) clr.addEventListener('click', () => { dl.results = []; renderTool(); });
+    $('#dlResults').addEventListener('click', e => {
+      const a = e.target.closest('[data-direct]');
+      if (!a) return;
+      e.preventDefault();
+      const [uid, i] = a.dataset.direct.split(':');
+      const r = dl.results.find(x => x.uid === uid);
+      if (r) saveDirect(r, +i);
+    });
     if (matchMedia('(min-width: 861px)').matches && !dl.busy) inp.focus();
   }
 
@@ -1039,6 +1047,7 @@
   }
 
   function resultHtml(r) {
+    if (!r.uid) r.uid = Math.random().toString(36).slice(2, 10);
     if (r.loading) {
       return `<article class="dl-card loading"><div class="dl-body"><p class="dl-link">${esc(r.link)}</p><p class="thinking">${esc(t('dlWorking'))}</p></div></article>`;
     }
@@ -1055,7 +1064,10 @@
         : t('k_' + it.kind);
       const size = fmtSize(it.size);
       const cls = i === firstPrimary ? 'dl-btn primary' : 'dl-btn';
-      const attrs = api && !it.direct ? '' : 'target="_blank" rel="noopener noreferrer"';
+      if (it.direct) {   // link cobalt: trang tự tải để kiểm tra file rỗng / link hết hạn trước khi lưu
+        return `<a class="${cls}" href="${esc(it.url)}" data-direct="${r.uid}:${i}">${it.busy ? '⏳ ' + esc(it.busy) : '⬇ ' + esc(label)}${!it.busy && size ? ` <small>${esc(size)}</small>` : ''}</a>`;
+      }
+      const attrs = api ? '' : 'target="_blank" rel="noopener noreferrer"';
       return `<a class="${cls}" href="${esc(itemHref(r, it))}" ${attrs}>⬇ ${esc(label)}${size ? ` <small>${esc(size)}</small>` : ''}</a>`;
     }).join('');
     const meta = [{ tiktok: 'TikTok', facebook: 'Facebook', youtube: 'YouTube' }[r.platform] || r.platform, r.author ? t('by', { a: r.author }) : '', r.duration ? r.duration + 's' : ''].filter(Boolean).join(' · ');
@@ -1065,10 +1077,65 @@
         <p class="dl-meta">${esc(meta)}</p>
         <h3 class="dl-title">${esc(r.title || r.link)}</h3>
         <div class="dl-actions">${buttons}</div>
+        ${r.dlMsg ? `<p class="dl-sub dl-warn">${esc(t('dlErr_' + r.dlMsg))}</p>` : ''}
         ${r.platform === 'facebook' ? `<p class="dl-sub">${esc(t('fbNoLogo'))}</p>` : ''}
         ${api || items.every(it => it.direct) ? '' : `<p class="dl-sub">${esc(t('dlOpenHint'))}</p>`}
       </div>
     </article>`;
+  }
+
+  /* ---- Tải file từ link cobalt: đếm dung lượng, báo lỗi nếu rỗng / hết hạn thay vì lưu file 0 B ---- */
+  function refreshDirectBtn(r, i) {
+    const a = document.querySelector(`[data-direct="${r.uid}:${i}"]`);
+    const it = r.items[i];
+    if (a && it.busy) a.textContent = '⏳ ' + it.busy;
+  }
+  async function saveDirect(r, i) {
+    const it = r.items[i];
+    if (!it || it.busy) return;
+    r.dlMsg = '';
+    it.busy = t('dlFetching');
+    if (isTool(current)) renderTool();
+    try {
+      let res;
+      try { res = await fetch(it.url); } catch { throw 'DL_NET'; }
+      if (!res.ok) throw (res.status === 404 || res.status === 410) ? 'DL_EXPIRED' : 'DL_HTTP';
+      const total = +res.headers.get('Content-Length') || +res.headers.get('Estimated-Content-Length') || 0;
+      const chunks = [];
+      let got = 0;
+      if (res.body && res.body.getReader) {
+        const reader = res.body.getReader();
+        for (;;) {
+          let part;
+          try { part = await reader.read(); } catch { throw got ? 'DL_NET' : 'DL_EMPTY'; }
+          if (part.done) break;
+          chunks.push(part.value);
+          got += part.value.length;
+          it.busy = fmtSize(got) + (total ? ' / ' + fmtSize(total) : '');
+          refreshDirectBtn(r, i);
+        }
+      } else {
+        const b = await res.blob();
+        chunks.push(b);
+        got = b.size;
+      }
+      if (!got) throw 'DL_EMPTY';
+      const blob = new Blob(chunks, { type: it.ext === 'mp3' ? 'audio/mpeg' : 'video/mp4' });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = (it.filename || fileName(r, it)).replace(/[\\/:*?"<>|]+/g, '_');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 60000);
+      it.size = got;
+      toast(t('dlSaved', { s: fmtSize(got) }));
+    } catch (e) {
+      r.dlMsg = typeof e === 'string' ? e : 'DL_NET';
+    }
+    it.busy = '';
+    if (isTool(current)) renderTool();
   }
 
   /* ---- YouTube: gọi thẳng cobalt chạy trên máy (http://localhost:9000) ---- */
@@ -1097,8 +1164,8 @@
     const id = (link.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/) || [])[1] || '';
     let meta = {};
     try { meta = await (await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(link))).json(); } catch { /* không có tiêu đề cũng được */ }
-    const items = [{ kind: 'video_hd', label: q === 'max' ? 'max' : q + 'p', url: video.url, ext: 'mp4', direct: true }];
-    if (audio) items.push({ kind: 'audio', url: audio.url, ext: 'mp3', direct: true });
+    const items = [{ kind: 'video_hd', label: q === 'max' ? 'max' : q + 'p', url: video.url, ext: 'mp4', direct: true, filename: video.filename || '' }];
+    if (audio) items.push({ kind: 'audio', url: audio.url, ext: 'mp3', direct: true, filename: audio.filename || '' });
     return {
       platform: 'youtube', id,
       title: meta.title || (video.filename || '').replace(/\.[^.]+$/, ''),
