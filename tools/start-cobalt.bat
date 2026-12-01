@@ -38,26 +38,6 @@ git clone --depth 1 https://github.com/imputnet/cobalt "%DIR%"
 if errorlevel 1 goto CLONE_FAIL
 :HAVE_SRC
 
-rem --- Tu cap nhat cobalt moi lan chay: YouTube doi cach chan lien tuc, ban cu de bi loi file 0 B ---
-echo Dang kiem tra ban cap nhat cobalt...
-set "OLDHEAD="
-set "NEWHEAD="
-for /f %%h in ('git -C "%DIR%" rev-parse HEAD 2^>nul') do set "OLDHEAD=%%h"
-git -C "%DIR%" fetch --depth 1 origin >nul 2>nul
-if errorlevel 1 goto UPDATE_SKIP
-git -C "%DIR%" reset --hard FETCH_HEAD >nul 2>nul
-for /f %%h in ('git -C "%DIR%" rev-parse HEAD 2^>nul') do set "NEWHEAD=%%h"
-if "%OLDHEAD%"=="%NEWHEAD%" goto UPDATE_SAME
-echo Da cap nhat cobalt len ban moi nhat, se cai lai thu vien.
-del /q "%DIR%\api\.installed-node*" >nul 2>nul
-goto UPDATE_DONE
-:UPDATE_SAME
-echo cobalt dang la ban moi nhat.
-goto UPDATE_DONE
-:UPDATE_SKIP
-echo Khong kiem tra duoc ban moi - mat mang? Van chay ban dang co.
-:UPDATE_DONE
-
 cd /d "%DIR%\api"
 rem --- Cai thu vien (cai lai neu lan truoc loi hoac vua doi phien ban Node.js) ---
 if exist ".installed-node%NODEV%" goto INSTALLED
@@ -70,15 +50,29 @@ if errorlevel 1 goto INSTALL_FAIL
 echo ok> ".installed-node%NODEV%"
 :INSTALLED
 
+rem --- ffmpeg: can de ghep hinh + tieng cua video YouTube; thieu thi file tai ve se rong (0 B) ---
+if exist "%DIR%\api\node_modules\ffmpeg-static\ffmpeg.exe" goto FFMPEG_OK
+echo Chua co ffmpeg, dang tai lai...
+call pnpm rebuild ffmpeg-static
+if exist "%DIR%\api\node_modules\ffmpeg-static\ffmpeg.exe" goto FFMPEG_OK
+echo.
+echo [!] Khong tai duoc ffmpeg (mang cong ty co the chan github.com).
+echo     Video YouTube 1080p se bi rong. Thu: tat VPN / doi mang, roi chay lai file nay.
+echo     Van tiep tuc chay cobalt...
+echo.
+:FFMPEG_OK
+
 rem Chi nghe tren may nay (127.0.0.1), may khac trong mang khong goi duoc
 > .env echo API_URL=http://localhost:9000/
 >> .env echo API_LISTEN_ADDRESS=127.0.0.1
 >> .env echo API_PORT=9000
+>> .env echo TUNNEL_LIFESPAN=600
 
 echo.
 echo Dang chay cobalt tai http://localhost:9000
 echo Thay dong "cobalt API" ben duoi la xong. Mo website va tai YouTube.
 echo Dong cua so nay = tat cobalt.
+echo Neu tai YouTube ra file 0 B: chup man hinh cua so nay (dong mau do) gui cho Claude.
 echo.
 call pnpm start
 pause

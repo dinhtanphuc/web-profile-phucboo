@@ -648,7 +648,6 @@ a { color: var(--primary); }
 .dl-btn.primary { background: var(--agent); border-color: var(--agent); color: #0A0C12; font-weight: 600; }
 .dl-btn small { font-size: 12px; opacity: .75; font-weight: 400; }
 .dl-sub { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
-.dl-sub.dl-warn { color: var(--danger); }
 .dl-clear { margin-top: 12px; }
 
 /* ---------- Điện thoại ---------- */
@@ -1025,3 +1024,6 @@ a { color: var(--primary); }
 .st-track { height: 40px; cursor: pointer; }
 .st-track:hover .st-playhead { width: 3px; }
 .st-keys { margin: 0; font-size: 11.5px; }
+.dl-btn:disabled { opacity: .85; cursor: progress; }
+button.dl-btn { cursor: pointer; font: inherit; }
+.dl-err { color: var(--danger); }
